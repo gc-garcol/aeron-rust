@@ -37,7 +37,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - `write` returns an error for messages above max message length and `false` when capacity is insufficient; `read(handler, limit)`
     - _Requirements: 3.1, 3.3, 3.4, 3.5_
 
-  - [ ]* 2.5 Write property test for `ManyToOneRingBuffer`
+  - [x]* 2.5 Write property test for `ManyToOneRingBuffer`
     - **Property 2: Many-to-one ring buffer exactly-once, ordered delivery**
     - Use multiple producer threads with tagged messages and verify per-producer order
     - **Validates: Requirements 3.2**
