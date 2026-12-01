@@ -263,7 +263,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Run on `main`; fail the build on interop failure and upload Rust and upstream process logs as artifacts
     - _Requirements: 28.4, 28.5_
 
-- [ ] 11. Checkpoint - Phase 1 gate: ensure all tests and Phase 1 interop suite pass
+- [x] 11. Checkpoint - Phase 1 gate: ensure all tests and Phase 1 interop suite pass
   - Ensure all tests pass, ask the user if questions arise.
 
 ### Phase 2: Archive
