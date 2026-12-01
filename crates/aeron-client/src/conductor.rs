@@ -5,7 +5,7 @@
 //! timeouts and maintains subscription image lists.
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -66,6 +66,7 @@ pub struct ClientConductor {
     time_of_last_service: Instant,
     epoch_clock: SystemEpochClock,
     is_closed: bool,
+    closed_flag: Arc<AtomicBool>,
     closed_reason: Option<AeronError>,
     // Last: owns the mapping behind the 'static views above.
     cnc: Arc<CncFile>,
@@ -169,6 +170,7 @@ impl ClientConductor {
             time_of_last_service: now,
             epoch_clock,
             is_closed: false,
+            closed_flag: Arc::new(AtomicBool::new(false)),
             closed_reason: None,
             cnc,
         })
@@ -197,6 +199,11 @@ impl ClientConductor {
     /// `true` after close or termination.
     pub fn is_closed(&self) -> bool {
         self.is_closed
+    }
+
+    /// Flag set when the client closes or terminates, readable without the conductor lock.
+    pub(crate) fn closed_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.closed_flag)
     }
 
     fn check_open(&self) -> AeronResult<()> {
@@ -517,6 +524,7 @@ impl ClientConductor {
             return;
         }
         self.is_closed = true;
+        self.closed_flag.store(true, Ordering::Release);
         (self.ctx.error_handler)(&reason);
         self.closed_reason = Some(reason);
         for sub in self.subscriptions.values() {
@@ -546,6 +554,7 @@ impl ClientConductor {
             },
         );
         self.is_closed = true;
+        self.closed_flag.store(true, Ordering::Release);
         self.closed_reason = Some(AeronError::Closed);
         for sub in self.subscriptions.values() {
             sub.close_all();

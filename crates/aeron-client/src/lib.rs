@@ -19,7 +19,7 @@ pub use error::{AeronError, AeronResult};
 pub use fragment_assembler::FragmentAssembler;
 pub use header::{ControlledPollAction, Header};
 pub use image::{Image, ImagePositionError, LocalPosition, Position};
-pub use publication::{ExclusivePublication, Publication};
+pub use publication::{ExclusivePublication, OfferResult, Publication, TryClaim};
 pub use subscription::{ClientImage, ImageHandler, Subscription};
 pub use term_appender::{
     AppendError, AppendOutcome, BufferClaim, ClaimOutcome, ConcurrentTermAppender,

@@ -148,3 +148,61 @@ fn driver_timeout_closes_client() {
     ));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn offer_try_claim_and_padding_reach_the_image() {
+    use aeron_client::{OfferResult, TryClaim};
+    let (mut driver, dir) = start_driver("client-offer");
+    let aeron = Aeron::connect(ctx(&dir)).unwrap();
+    let subscription = aeron.add_subscription("aeron:ipc", 11).unwrap();
+    let mut exclusive = aeron.add_exclusive_publication("aeron:ipc", 11).unwrap();
+    let shared = aeron.add_publication("aeron:ipc", 11).unwrap();
+    wait_for(|| {
+        subscription.image_count() == 2 && exclusive.is_connected() && shared.is_connected()
+    });
+    wait_for(|| exclusive.position_limit() > 0 && shared.position_limit() > 0);
+
+    assert_eq!(exclusive.offer(b"one").unwrap(), OfferResult::Position(64));
+    assert!(matches!(
+        exclusive.offer_vectored(&[b"t", b"wo"], None).unwrap(),
+        OfferResult::Position(128)
+    ));
+    match exclusive.try_claim(5).unwrap() {
+        TryClaim::Claimed { mut claim, .. } => {
+            claim.put_bytes(0, b"three");
+            claim.commit();
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(exclusive.append_padding(100).unwrap().is_success());
+    assert!(exclusive.offer(b"four").unwrap().is_success());
+    assert!(shared.offer(b"shared").unwrap().is_success());
+
+    let mut received = Vec::new();
+    for image in subscription.images().iter() {
+        image.poll(|b, h| received.push((h.session_id(), b.to_vec())), 10);
+    }
+    let from = |s: i32| {
+        received
+            .iter()
+            .filter(|(sid, _)| *sid == s)
+            .map(|(_, b)| b.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        from(exclusive.session_id()),
+        vec![
+            b"one".to_vec(),
+            b"two".to_vec(),
+            b"three".to_vec(),
+            b"four".to_vec()
+        ]
+    );
+    assert_eq!(from(shared.session_id()), vec![b"shared".to_vec()]);
+
+    exclusive.close();
+    assert_eq!(exclusive.offer(b"x").unwrap(), OfferResult::Closed);
+    drop((exclusive, shared, subscription, aeron));
+    driver.close();
+    let _ = std::fs::remove_dir_all(dir);
+}

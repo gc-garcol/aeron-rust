@@ -180,7 +180,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Invoke available/unavailable image handlers on subscriptions
     - _Requirements: 8.2, 8.3, 8.4, 8.5, 15.5_
 
-  - [ ] 7.2 Implement `Publication` and `ExclusivePublication` handles
+  - [x] 7.2 Implement `Publication` and `ExclusivePublication` handles
     - `offer`, vectored `offer`, `try_claim`, `append_padding` (exclusive) returning `OfferResult` (Position, NotConnected, BackPressured, AdminAction, Closed, MaxPositionExceeded)
     - No heap allocation on the steady-state `offer` path
     - _Requirements: 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.7, 14.8, 14.10, 27.4_

@@ -1,18 +1,86 @@
-//! Client-side publication handles (`io.aeron.Publication`). Offer paths are added in task 7.2.
+//! Client-side publication handles (`io.aeron.Publication`, `ConcurrentPublication`,
+//! `ExclusivePublication` at 1.53.0), Req 14.1-14.10, 27.4.
+//!
+//! The steady-state `offer` / `try_claim` paths read the publisher limit counter, append into
+//! the term buffer and return an [`OfferResult`]; they perform no heap allocation and take no
+//! locks.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use aeron_agrona::AtomicCounter;
+use aeron_agrona::{align, AtomicCounter};
 use aeron_protocol::cnc::CncFile;
 use aeron_protocol::command::{event, RemoveMessage};
+use aeron_protocol::frame::{data, FRAME_ALIGNMENT};
 use aeron_protocol::logbuffer::{LogBufferView, LogBuffers};
 
 use crate::aeron::{lock, SharedConductor};
+use crate::term_appender::{
+    AppendError, AppendOutcome, BufferClaim, ClaimOutcome, ConcurrentTermAppender,
+    ExclusiveTermAppender, ReservedValueSupplier,
+};
+
+/// Outcome of an offer (Req 14.10). Back-pressure and similar conditions are normal control
+/// flow, not errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfferResult {
+    /// Appended; the new stream position.
+    Position(i64),
+    /// No subscriber is connected (Req 14.4).
+    NotConnected,
+    /// The publisher limit was reached (Req 14.5).
+    BackPressured,
+    /// An administrative action, e.g. term rotation, is in progress; retry (Req 14.6).
+    AdminAction,
+    /// The publication is closed (Req 14.7).
+    Closed,
+    /// The log reached its maximum possible position (Req 14.8).
+    MaxPositionExceeded,
+}
+
+impl OfferResult {
+    /// Upstream numeric code (`Publication.NOT_CONNECTED` etc.), or the position on success.
+    pub fn as_raw(self) -> i64 {
+        match self {
+            OfferResult::Position(p) => p,
+            OfferResult::NotConnected => -1,
+            OfferResult::BackPressured => -2,
+            OfferResult::AdminAction => -3,
+            OfferResult::Closed => -4,
+            OfferResult::MaxPositionExceeded => -5,
+        }
+    }
+
+    /// `true` for [`OfferResult::Position`].
+    pub fn is_success(self) -> bool {
+        matches!(self, OfferResult::Position(_))
+    }
+
+    fn from_append(outcome: AppendOutcome) -> Self {
+        match outcome {
+            AppendOutcome::Position(p) => OfferResult::Position(p),
+            AppendOutcome::AdminAction => OfferResult::AdminAction,
+            AppendOutcome::MaxPositionExceeded => OfferResult::MaxPositionExceeded,
+        }
+    }
+}
+
+/// Outcome of a `try_claim`.
+#[derive(Debug)]
+pub enum TryClaim<'a> {
+    /// Space was claimed; fill it and [`BufferClaim::commit`] (dropping aborts).
+    Claimed {
+        position: i64,
+        claim: BufferClaim<'a>,
+    },
+    /// Nothing was claimed.
+    NotClaimed(OfferResult),
+}
 
 /// State shared by both publication flavours.
 pub(crate) struct PublicationInner {
     conductor: SharedConductor,
+    client_closed: Arc<AtomicBool>,
     channel: String,
     original_registration_id: i64,
     registration_id: i64,
@@ -31,6 +99,7 @@ impl PublicationInner {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         conductor: SharedConductor,
+        client_closed: Arc<AtomicBool>,
         channel: String,
         original_registration_id: i64,
         registration_id: i64,
@@ -45,6 +114,7 @@ impl PublicationInner {
         let log = unsafe { log_buffers.detached_view() };
         Self {
             conductor,
+            client_closed,
             channel,
             original_registration_id,
             registration_id,
@@ -63,8 +133,34 @@ impl PublicationInner {
         self.log
     }
 
+    /// Lock-free closed check used on the hot path.
+    #[inline]
     pub(crate) fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire) || lock(&self.conductor).is_closed()
+        self.closed.load(Ordering::Acquire) || self.client_closed.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    fn limit(&self) -> i64 {
+        self.publication_limit.get()
+    }
+
+    /// `Publication.backPressureStatus`.
+    #[inline]
+    fn back_pressure_status(
+        &self,
+        position: i64,
+        length: usize,
+        max_possible_position: i64,
+    ) -> OfferResult {
+        if position + align(length + data::HEADER_LENGTH, FRAME_ALIGNMENT) as i64
+            >= max_possible_position
+        {
+            OfferResult::MaxPositionExceeded
+        } else if self.log.metadata().is_connected() {
+            OfferResult::BackPressured
+        } else {
+            OfferResult::NotConnected
+        }
     }
 
     fn close(&self) {
@@ -90,6 +186,10 @@ impl Drop for PublicationInner {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+fn total_length(vectors: &[&[u8]]) -> usize {
+    vectors.iter().map(|v| v.len()).sum()
 }
 
 macro_rules! common_accessors {
@@ -129,6 +229,11 @@ macro_rules! common_accessors {
             self.inner.publication_limit.id()
         }
 
+        /// Current publisher limit.
+        pub fn position_limit(&self) -> i64 {
+            self.inner.limit()
+        }
+
         /// Term buffer length.
         pub fn term_buffer_length(&self) -> usize {
             self.inner.log().term_length()
@@ -161,30 +266,205 @@ macro_rules! common_accessors {
     };
 }
 
-/// A publication that may be shared by many threads and clients (concurrent).
+/// A publication that may be shared by many threads (concurrent, Req 14.1).
 pub struct Publication {
     pub(crate) inner: PublicationInner,
+    appender: ConcurrentTermAppender<'static>,
 }
 
 impl Publication {
     pub(crate) fn new(inner: PublicationInner) -> Self {
-        Self { inner }
+        let appender = ConcurrentTermAppender::new(inner.log());
+        Self { inner, appender }
     }
 
     common_accessors!();
+
+    /// Max payload length of a single frame (MTU minus header).
+    pub fn max_payload_length(&self) -> usize {
+        self.appender.max_payload_length()
+    }
+
+    /// Max message length (fragmented).
+    pub fn max_message_length(&self) -> usize {
+        self.appender.max_message_length()
+    }
+
+    /// Current stream position of the tail.
+    pub fn position(&self) -> Option<i64> {
+        self.appender.tail().map(|t| t.position)
+    }
+
+    /// Offers a message (Req 14.2).
+    #[inline]
+    pub fn offer(&self, buffer: &[u8]) -> Result<OfferResult, AppendError> {
+        self.offer_vectored(&[buffer], None)
+    }
+
+    /// Offers a message gathered from several buffers, with an optional reserved value
+    /// supplier (Req 14.3, 14.9).
+    #[inline]
+    pub fn offer_vectored(
+        &self,
+        vectors: &[&[u8]],
+        reserved_value_supplier: Option<&mut ReservedValueSupplier<'_>>,
+    ) -> Result<OfferResult, AppendError> {
+        if self.inner.is_closed() {
+            return Ok(OfferResult::Closed);
+        }
+        let limit = self.inner.limit();
+        let Some(tail) = self.appender.tail() else {
+            return Ok(OfferResult::AdminAction);
+        };
+        if tail.position < limit {
+            Ok(OfferResult::from_append(self.appender.append(
+                tail.partition_index,
+                vectors,
+                reserved_value_supplier,
+            )?))
+        } else {
+            Ok(self.inner.back_pressure_status(
+                tail.position,
+                total_length(vectors),
+                self.appender.max_possible_position(),
+            ))
+        }
+    }
+
+    /// Claims space for a single-frame message of `length` bytes for zero-copy publication.
+    #[inline]
+    pub fn try_claim(&self, length: usize) -> Result<TryClaim<'static>, AppendError> {
+        if self.inner.is_closed() {
+            return Ok(TryClaim::NotClaimed(OfferResult::Closed));
+        }
+        let limit = self.inner.limit();
+        let Some(tail) = self.appender.tail() else {
+            return Ok(TryClaim::NotClaimed(OfferResult::AdminAction));
+        };
+        if tail.position < limit {
+            Ok(match self.appender.claim(tail.partition_index, length)? {
+                ClaimOutcome::Claimed(position, claim) => TryClaim::Claimed { position, claim },
+                ClaimOutcome::AdminAction => TryClaim::NotClaimed(OfferResult::AdminAction),
+                ClaimOutcome::MaxPositionExceeded => {
+                    TryClaim::NotClaimed(OfferResult::MaxPositionExceeded)
+                }
+            })
+        } else {
+            Ok(TryClaim::NotClaimed(self.inner.back_pressure_status(
+                tail.position,
+                length,
+                self.appender.max_possible_position(),
+            )))
+        }
+    }
 }
 
-/// A publication with a single writer.
+/// A publication with a single writer (Req 14.1); `offer` takes `&mut self`.
 pub struct ExclusivePublication {
     pub(crate) inner: PublicationInner,
+    appender: ExclusiveTermAppender<'static>,
 }
 
 impl ExclusivePublication {
     pub(crate) fn new(inner: PublicationInner) -> Self {
-        Self { inner }
+        let appender = ExclusiveTermAppender::new(inner.log());
+        Self { inner, appender }
     }
 
     common_accessors!();
+
+    /// Max payload length of a single frame (MTU minus header).
+    pub fn max_payload_length(&self) -> usize {
+        self.appender.max_payload_length()
+    }
+
+    /// Max message length (fragmented).
+    pub fn max_message_length(&self) -> usize {
+        self.appender.max_message_length()
+    }
+
+    /// Current stream position.
+    pub fn position(&self) -> i64 {
+        self.appender.position()
+    }
+
+    /// Offers a message (Req 14.2).
+    #[inline]
+    pub fn offer(&mut self, buffer: &[u8]) -> Result<OfferResult, AppendError> {
+        self.offer_vectored(&[buffer], None)
+    }
+
+    /// Offers a message gathered from several buffers, with an optional reserved value
+    /// supplier (Req 14.3, 14.9).
+    #[inline]
+    pub fn offer_vectored(
+        &mut self,
+        vectors: &[&[u8]],
+        reserved_value_supplier: Option<&mut ReservedValueSupplier<'_>>,
+    ) -> Result<OfferResult, AppendError> {
+        if self.inner.is_closed() {
+            return Ok(OfferResult::Closed);
+        }
+        let limit = self.inner.limit();
+        let position = self.appender.position();
+        if position < limit {
+            Ok(OfferResult::from_append(
+                self.appender.append(vectors, reserved_value_supplier)?,
+            ))
+        } else {
+            Ok(self.inner.back_pressure_status(
+                position,
+                total_length(vectors),
+                self.appender.max_possible_position(),
+            ))
+        }
+    }
+
+    /// Claims space for a single-frame message of `length` bytes for zero-copy publication.
+    #[inline]
+    pub fn try_claim(&mut self, length: usize) -> Result<TryClaim<'static>, AppendError> {
+        if self.inner.is_closed() {
+            return Ok(TryClaim::NotClaimed(OfferResult::Closed));
+        }
+        let limit = self.inner.limit();
+        let position = self.appender.position();
+        if position < limit {
+            Ok(match self.appender.claim(length)? {
+                ClaimOutcome::Claimed(position, claim) => TryClaim::Claimed { position, claim },
+                ClaimOutcome::AdminAction => TryClaim::NotClaimed(OfferResult::AdminAction),
+                ClaimOutcome::MaxPositionExceeded => {
+                    TryClaim::NotClaimed(OfferResult::MaxPositionExceeded)
+                }
+            })
+        } else {
+            Ok(TryClaim::NotClaimed(self.inner.back_pressure_status(
+                position,
+                length,
+                self.appender.max_possible_position(),
+            )))
+        }
+    }
+
+    /// Appends a padding frame of `length` bytes to move the stream position forward.
+    #[inline]
+    pub fn append_padding(&mut self, length: usize) -> Result<OfferResult, AppendError> {
+        if self.inner.is_closed() {
+            return Ok(OfferResult::Closed);
+        }
+        let limit = self.inner.limit();
+        let position = self.appender.position();
+        if position < limit {
+            Ok(OfferResult::from_append(
+                self.appender.append_padding(length)?,
+            ))
+        } else {
+            Ok(self.inner.back_pressure_status(
+                position,
+                length,
+                self.appender.max_possible_position(),
+            ))
+        }
+    }
 }
 
 impl std::fmt::Debug for Publication {

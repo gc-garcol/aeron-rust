@@ -188,6 +188,7 @@ impl Aeron {
                 .map_err(|e| AeronError::Conductor(e.to_string()))?;
                 Ok(PublicationInner::new(
                     Arc::clone(&self.conductor),
+                    conductor.closed_flag(),
                     channel.to_string(),
                     correlation_id,
                     registration_id,
