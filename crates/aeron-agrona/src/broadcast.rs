@@ -91,7 +91,7 @@ fn check_capacity(buffer: &AtomicBuffer<'_>) -> Result<usize, BroadcastError> {
     if buffer.capacity() < TRAILER_LENGTH || !capacity.is_power_of_two() {
         return Err(BroadcastError::InvalidCapacity(capacity));
     }
-    if (buffer.as_ptr() as usize) % 8 != 0 {
+    if !(buffer.as_ptr() as usize).is_multiple_of(8) {
         return Err(BufferError::Misaligned {
             index: 0,
             alignment: 8,

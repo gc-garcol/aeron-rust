@@ -47,7 +47,7 @@ pub struct DistinctErrorLog<'a, C: EpochClock> {
 impl<'a, C: EpochClock> DistinctErrorLog<'a, C> {
     /// Creates a log over `buffer` (must be 8-byte aligned).
     pub fn new(buffer: AtomicBuffer<'a>, clock: C) -> Result<Self, BufferError> {
-        if (buffer.as_ptr() as usize) % RECORD_ALIGNMENT != 0 {
+        if !(buffer.as_ptr() as usize).is_multiple_of(RECORD_ALIGNMENT) {
             return Err(BufferError::Misaligned {
                 index: 0,
                 alignment: RECORD_ALIGNMENT,

@@ -278,7 +278,7 @@ impl<'a> LogMetadata<'a> {
     /// Wraps a metadata section; must be at least [`LOG_META_DATA_LENGTH`] bytes and 8-byte aligned.
     pub fn new(buffer: AtomicBuffer<'a>) -> BufferResult<Self> {
         buffer.view(0, LOG_META_DATA_LENGTH)?;
-        if (buffer.as_ptr() as usize) % 8 != 0 {
+        if !(buffer.as_ptr() as usize).is_multiple_of(8) {
             return Err(BufferError::Misaligned {
                 index: 0,
                 alignment: 8,

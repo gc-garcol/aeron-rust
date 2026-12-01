@@ -4,7 +4,7 @@
 
 This plan implements the Aeron port in Rust as a multi-crate Cargo workspace, in three gated phases: Transport (Phase 1), Archive (Phase 2) and Cluster (Phase 3). Each phase builds strictly on the previous one. Layout-critical code (buffers, frames, log buffers, CnC, SBE, catalog, recording log) is implemented first and locked down with property-based tests (`proptest`, minimum 100 iterations), then the runtime components are wired on top. Every phase ends with interop scenarios against upstream Aeron 1.53.0 and a checkpoint that acts as the phase gate (Req 1.5).
 
-All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment `// Feature: aeron-rust-port, Property {number}: {property_text}`.
+All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag comment `// Feature: aeron-rust-port, Property {number}: {property_text}`.
 
 ## Tasks
 
@@ -12,7 +12,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
 
 - [x] 1. Set up the Cargo workspace, toolchain pin and CI
   - Create the root `Cargo.toml` workspace manifest and the crates `aeron-agrona`, `aeron-protocol`, `aeron-sbe`, `aeron-driver`, `aeron-client`, `aeron-archive`, `aeron-archive-client`, `aeron-cluster`, `aeron-cluster-client`, plus the `interop/` and `benches/` directories, with dependency directions as described in the design
-  - Add `rust-toolchain.toml` pinning stable `1.82.0` and `reference-version.toml` recording `1.53.0`
+  - Add `rust-toolchain.toml` pinning stable `1.100.1` and `reference-version.toml` recording `1.53.0`
   - Add `proptest` and `thiserror` as pinned workspace dependencies
   - Add a CI workflow running `cargo fmt --check`, `cargo clippy --workspace -- -D warnings` (with `clippy::undocumented_unsafe_blocks` denied to enforce `// SAFETY:` comments) and `cargo test --workspace` on Linux x86_64, Linux aarch64 and macOS aarch64
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.6_

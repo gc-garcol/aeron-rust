@@ -154,7 +154,7 @@ impl<'a> Core<'a> {
                 min: min_capacity,
             });
         }
-        if (buffer.as_ptr() as usize) % 8 != 0 {
+        if !(buffer.as_ptr() as usize).is_multiple_of(8) {
             return Err(BufferError::Misaligned {
                 index: 0,
                 alignment: 8,

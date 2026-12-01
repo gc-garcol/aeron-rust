@@ -783,7 +783,7 @@ pub fn validate_mtu_length(mtu_length: usize) -> Result<(), String> {
             "mtuLength must be a > HEADER_LENGTH and <= MAX_UDP_PAYLOAD_LENGTH: mtuLength={mtu_length}"
         ));
     }
-    if mtu_length % FRAME_ALIGNMENT != 0 {
+    if !mtu_length.is_multiple_of(FRAME_ALIGNMENT) {
         return Err(format!(
             "mtuLength must be a multiple of FRAME_ALIGNMENT: mtuLength={mtu_length}"
         ));

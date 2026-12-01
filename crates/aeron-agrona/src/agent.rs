@@ -132,7 +132,7 @@ impl AgentRunner {
 
     /// `true` once the runner thread has finished.
     pub fn is_closed(&self) -> bool {
-        self.thread.as_ref().map_or(true, JoinHandle::is_finished)
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
     /// Stops the duty cycle, waits for `on_close` to run and joins the thread.

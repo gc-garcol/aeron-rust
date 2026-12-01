@@ -43,7 +43,7 @@ Current specs:
 ## Project conventions (from design.md)
 
 - Goal is wire-protocol and file-format **interop** with upstream Aeron `1.53.0`, not line-by-line translation.
-- Rust stable `1.82.0`, no nightly, no async runtime on the hot path.
+- Rust stable `1.100.1`, no nightly, no async runtime on the hot path.
 - Shared-memory layouts use explicit verified offsets, little-endian; never rely on `#[repr(Rust)]` field order.
 - Every `unsafe` block has a `// SAFETY:` comment (enforced by clippy `undocumented_unsafe_blocks`).
 - Property tests use `proptest`, ≥ 100 cases, tagged

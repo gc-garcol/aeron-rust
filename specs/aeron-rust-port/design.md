@@ -13,7 +13,7 @@ The following defaults are chosen to unblock design; revisit them if requirement
 - **A1 - Reference_Version = `1.53.0`.** This is the latest stable release of aeron-io/aeron at design time (released 2025-08-26, per the [aeron-io/aeron release page](https://github.com/aeron-io/aeron/releases/tag/1.53.0)). Content rephrased for compliance with licensing restrictions. This tag is recorded in `reference-version.toml` at the repo root, and every SBE schema and memory layout is taken from this tag.
 - **A2 - Performance thresholds (Req 27):** p99 latency of Rust <= 120% of C, throughput of Rust >= 80% of C, measured on identical hardware. If no C baseline machine is available, benchmarks still run but the performance gate is enforced only when a committed C baseline exists in the repo.
 - **A3 - Out-of-scope for the first port:** DPDK / `ef_vi` / io_uring media bindings (only standard UDP sockets via `std::net` + `mio` are supported), the C API / JNI shim, and GUI tooling. `aeron-spy:` channels and response-channel support ARE in scope but are implemented after the core unicast/IPC path. Cluster backup/standby (ClusterBackup) is out of scope for the first port. These omissions do not break wire format and can be added later.
-- **A4 - Rust toolchain pin:** `1.82.0` stable in `rust-toolchain.toml`. No nightly features are used.
+- **A4 - Rust toolchain pin:** `1.100.1` stable in `rust-toolchain.toml` (raised from the original `1.82.0`). No nightly features are used.
 - **A5 - PBT library:** [`proptest`](https://docs.rs/proptest) for all property-based tests, minimum 100 iterations per property.
 - **A6 - Concurrency model:** No async runtime on the hot path. The Media_Driver uses the agent / busy-spin model like upstream; only `std` threads are used.
 
@@ -33,7 +33,7 @@ The workspace is a Cargo workspace of focused crates, grouped by phase. Interop 
 ```
 aeron-rust/                      (workspace root)
   Cargo.toml                     (workspace manifest)
-  rust-toolchain.toml            (pins stable 1.82.0 - Req 1.3)
+  rust-toolchain.toml            (pins stable 1.100.1 - Req 1.3)
   reference-version.toml         (records Reference_Version = 1.53.0 - Req 1.2)
   crates/
     aeron-agrona/                (Agrona_Crate: atomic buffer, ring/broadcast buffers, counters, error log, idle strategy, agent runner)

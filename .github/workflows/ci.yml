@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The toolchain (1.82.0 + rustfmt + clippy) comes from rust-toolchain.toml.
+      # The toolchain (1.100.1 + rustfmt + clippy) comes from rust-toolchain.toml.
       - name: Install pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
 

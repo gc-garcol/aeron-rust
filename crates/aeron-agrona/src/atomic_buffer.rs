@@ -167,7 +167,10 @@ impl<'a> AtomicBuffer<'a> {
     #[inline(always)]
     fn atomic_check(&self, index: usize, alignment: usize) -> BufferResult<()> {
         self.bounds_check(index, alignment)?;
-        if (self.ptr as usize).wrapping_add(index) % alignment != 0 {
+        if !(self.ptr as usize)
+            .wrapping_add(index)
+            .is_multiple_of(alignment)
+        {
             return Err(BufferError::Misaligned { index, alignment });
         }
         Ok(())
@@ -253,12 +256,16 @@ impl<'a> AtomicBuffer<'a> {
         if cfg!(target_endian = "little") {
             Ok(atomic.fetch_add(delta, Ordering::SeqCst))
         } else {
-            let prev = atomic
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |raw| {
-                    Some(i32::from_le(raw).wrapping_add(delta).to_le())
-                })
-                .unwrap_or_else(|raw| raw);
-            Ok(i32::from_le(prev))
+            // Big-endian hosts store little-endian bytes, so add via a CAS loop
+            // (explicit loop rather than `fetch_update`, deprecated in newer toolchains).
+            let mut raw = atomic.load(Ordering::SeqCst);
+            loop {
+                let next = i32::from_le(raw).wrapping_add(delta).to_le();
+                match atomic.compare_exchange_weak(raw, next, Ordering::SeqCst, Ordering::SeqCst) {
+                    Ok(prev) => return Ok(i32::from_le(prev)),
+                    Err(witness) => raw = witness,
+                }
+            }
         }
     }
 
@@ -335,12 +342,15 @@ impl<'a> AtomicBuffer<'a> {
         if cfg!(target_endian = "little") {
             Ok(atomic.fetch_add(delta, Ordering::SeqCst))
         } else {
-            let prev = atomic
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |raw| {
-                    Some(i64::from_le(raw).wrapping_add(delta).to_le())
-                })
-                .unwrap_or_else(|raw| raw);
-            Ok(i64::from_le(prev))
+            // See `get_and_add_i32`.
+            let mut raw = atomic.load(Ordering::SeqCst);
+            loop {
+                let next = i64::from_le(raw).wrapping_add(delta).to_le();
+                match atomic.compare_exchange_weak(raw, next, Ordering::SeqCst, Ordering::SeqCst) {
+                    Ok(prev) => return Ok(i64::from_le(prev)),
+                    Err(witness) => raw = witness,
+                }
+            }
         }
     }
 

@@ -386,7 +386,7 @@ impl<'a, C: EpochClock> CountersManager<'a, C> {
         clock: C,
         free_to_reuse_timeout_ms: i64,
     ) -> CountersResult<Self> {
-        if (values.as_ptr() as usize) % 8 != 0 {
+        if !(values.as_ptr() as usize).is_multiple_of(8) {
             return Err(BufferError::Misaligned {
                 index: 0,
                 alignment: 8,
