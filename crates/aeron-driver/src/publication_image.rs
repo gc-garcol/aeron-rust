@@ -19,6 +19,7 @@ use aeron_protocol::logbuffer::{
     position_bits_to_shift, LogBufferView, LogBuffers,
 };
 
+use crate::congestion_control::CongestionControl;
 use crate::network_publication::align;
 use crate::wire::{self, DataView};
 
@@ -89,7 +90,9 @@ pub struct ReceiverImage {
     hwm: AtomicCounter<'static>,
     rebuild: AtomicCounter<'static>,
     rebuild_position: i64,
+    congestion_control: Box<dyn CongestionControl>,
     receiver_window: i32,
+    force_status_message: bool,
     next_sm_position: i64,
     next_sm_window: i32,
     time_of_last_sm_ns: i64,
@@ -113,7 +116,7 @@ impl ReceiverImage {
         stream_id: i32,
         control_address: SocketAddr,
         join_position: i64,
-        receiver_window: i32,
+        congestion_control: Box<dyn CongestionControl>,
         liveness_timeout_ns: i64,
         status_message_timeout_ns: i64,
         hwm: AtomicCounter<'static>,
@@ -125,6 +128,7 @@ impl ReceiverImage {
         // SAFETY: `log_buffers` is stored in this struct (last field, dropped after `log`).
         let log = unsafe { log_buffers.detached_view() };
         let term_length = log.term_length();
+        let receiver_window = congestion_control.initial_window_length();
         Self {
             correlation_id,
             endpoint_id,
@@ -137,7 +141,9 @@ impl ReceiverImage {
             hwm,
             rebuild,
             rebuild_position: join_position,
+            congestion_control,
             receiver_window,
+            force_status_message: false,
             next_sm_position: join_position,
             next_sm_window: receiver_window,
             time_of_last_sm_ns: now_ns - status_message_timeout_ns - 1,
@@ -185,8 +191,29 @@ impl ReceiverImage {
         self.receiver_window
     }
 
-    pub fn set_receiver_window(&mut self, window: i32) {
-        self.receiver_window = window;
+    /// Applies congestion control after a rebuild step (`onTrackRebuild`).
+    pub fn on_track_rebuild(&mut self, now_ns: i64, loss_occurred: bool) {
+        let outcome = self
+            .congestion_control
+            .on_track_rebuild(now_ns, loss_occurred);
+        self.receiver_window = outcome.window;
+        self.force_status_message |= outcome.force_status_message;
+    }
+
+    /// Returns the echo timestamp for an RTT measurement request when one is due.
+    pub fn rtt_measurement_due(&mut self, now_ns: i64) -> Option<i64> {
+        if self.congestion_control.should_measure_rtt(now_ns) {
+            self.congestion_control.on_rtt_measurement_sent(now_ns);
+            Some(now_ns)
+        } else {
+            None
+        }
+    }
+
+    /// Handles an RTT measurement reply (`PublicationImage.onRttMeasurement`).
+    pub fn on_rtt_measurement(&mut self, now_ns: i64, echo_timestamp: i64, reception_delta: i64) {
+        let rtt_ns = now_ns - echo_timestamp - reception_delta;
+        self.congestion_control.on_rtt_measurement(now_ns, rtt_ns);
     }
 
     /// Inserts a DATA/PAD datagram (one or more frames) or handles a heartbeat
@@ -269,8 +296,9 @@ impl ReceiverImage {
         let threshold = (self.next_sm_window / 4) as i64;
         if position >= self.next_sm_position + threshold
             || now_ns - (self.time_of_last_sm_ns + self.status_message_timeout_ns) > 0
-            || self.receiver_window != self.next_sm_window
+            || self.force_status_message
         {
+            self.force_status_message = false;
             self.next_sm_position = self.next_sm_position.max(position);
             self.next_sm_window = self.receiver_window;
             self.time_of_last_sm_ns = now_ns;

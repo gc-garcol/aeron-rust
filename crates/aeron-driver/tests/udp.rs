@@ -256,3 +256,20 @@ fn image_liveness_timeout_and_rttm_reply() {
     wait_for(|| unavailable.load(Ordering::SeqCst) == 1);
     assert_eq!(subscription.image_count(), 0);
 }
+
+#[test]
+fn cubic_congestion_control_round_trip_and_invalid_cc() {
+    let driver = Driver::start("udp-cubic", &[]);
+    let aeron = Aeron::connect(driver.ctx()).unwrap();
+    let port = free_port();
+    let sub_channel = format!("aeron:udp?endpoint=127.0.0.1:{port}|cc=cubic");
+    let pub_channel = format!("aeron:udp?endpoint=127.0.0.1:{port}|term-length=64k");
+    let subscription = aeron.add_subscription(&sub_channel, 5005).unwrap();
+    let mut publication = aeron.add_exclusive_publication(&pub_channel, 5005).unwrap();
+    wait_for(|| subscription.image_count() == 1 && publication.is_connected());
+    round_trip(&mut |m| publication.offer(m).unwrap(), &subscription, 300);
+    assert!(matches!(
+        aeron.add_subscription("aeron:udp?endpoint=127.0.0.1:1|cc=bbr", 1),
+        Err(aeron_client::AeronError::Registration { .. })
+    ));
+}

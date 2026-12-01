@@ -222,7 +222,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Receive frames, create Images on matching SETUP and notify the conductor (on available image), write into Image log buffers, send SMs, mark Images inactive on liveness timeout (on unavailable image), respond to RTTM requests
     - _Requirements: 10.2, 10.6, 13.5_
 
-  - [ ] 9.6 Implement Congestion_Control strategies
+  - [x] 9.6 Implement Congestion_Control strategies
     - Static window and CUBIC, selected via `cc`
     - _Requirements: 12.5_
 

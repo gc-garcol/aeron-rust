@@ -25,6 +25,7 @@ use aeron_protocol::uri::param;
 use aeron_protocol::ChannelUri;
 
 use crate::config::{parse_bool, parse_duration_ns, parse_size, validate_mtu_length, DriverConfig};
+use crate::congestion_control;
 use crate::driver_cnc::{DriverCnc, DriverStartError};
 use crate::flow_control::{self, FlowControl};
 use crate::ipc_publication::{
@@ -1523,11 +1524,18 @@ impl DriverConductor {
         let initial_window = uri_param(&uri, param::RECEIVER_WINDOW, parse_size)?
             .map(|v| v as usize)
             .unwrap_or(self.config.initial_window_length);
-        let receiver_window = initial_window.min(term_length / 2) as i32;
+        let now_ns = self.nano_clock.nano_time();
+        let congestion_control = congestion_control::for_channel(
+            uri.get(param::CONGESTION_CONTROL),
+            request.mtu_length as usize,
+            term_length,
+            initial_window,
+            now_ns,
+        )
+        .map_err(|e| CommandFailure::invalid_channel(format!("{e}: channel={channel}")))?;
 
         let log_buffers = Arc::new(log_buffers);
         let shared = Arc::new(ImageShared::new(join_position));
-        let now_ns = self.nano_clock.nano_time();
         let _ = self
             .receiver_proxy
             .send(ReceiverCommand::AddImage(Box::new(ReceiverImage::new(
@@ -1537,7 +1545,7 @@ impl DriverConductor {
                 request.stream_id,
                 request.control_address,
                 join_position,
-                receiver_window,
+                congestion_control,
                 self.config.image_liveness_timeout_ns,
                 self.config.status_message_timeout_ns,
                 hwm,
@@ -1815,6 +1823,10 @@ impl DriverConductor {
             uri_param(&uri, param::TETHER, parse_bool)?.unwrap_or(self.config.tether_subscriptions);
         let rejoin =
             uri_param(&uri, param::REJOIN, parse_bool)?.unwrap_or(self.config.rejoin_stream);
+        if let Some(cc) = uri.get(param::CONGESTION_CONTROL) {
+            congestion_control::for_channel(Some(cc), 1408, 65536, 65536, 0)
+                .map_err(|e| CommandFailure::invalid_channel(format!("{e}: channel={channel}")))?;
+        }
         let udp_channel =
             if uri.is_udp() {
                 Some(UdpChannel::from_uri(uri, channel).map_err(|e| {

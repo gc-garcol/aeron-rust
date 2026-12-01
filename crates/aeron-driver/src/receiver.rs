@@ -407,7 +407,20 @@ impl Receiver {
             }
             frame_type::RTTM => {
                 let msg = RttmView(packet);
-                if msg.is_reply_requested() {
+                if !msg.is_reply_requested() {
+                    let (session_id, stream_id) = (msg.session_id(), msg.stream_id());
+                    if let Some(image) = self.images.iter_mut().find(|i| {
+                        i.endpoint_id == endpoint_id
+                            && i.session_id == session_id
+                            && i.stream_id == stream_id
+                    }) {
+                        image.on_rtt_measurement(
+                            now_ns,
+                            msg.echo_timestamp(),
+                            msg.reception_delta(),
+                        );
+                    }
+                } else {
                     let mut frame = [0u8; rttm::HEADER_LENGTH];
                     wire::write_rttm(
                         &mut frame,
@@ -438,6 +451,7 @@ impl Receiver {
         while index < self.images.len() {
             let image = &mut self.images[index];
             work += image.track_rebuild();
+            image.on_track_rebuild(now_ns, false);
             let Some(endpoint) = self.endpoints.iter().find(|e| e.id == image.endpoint_id) else {
                 index += 1;
                 continue;
@@ -453,6 +467,19 @@ impl Receiver {
                 endpoint.send(&b[..n], image.control_address, &self.counters);
                 self.counters.image.status_messages_sent.increment();
                 work += 1;
+            }
+            if let Some(echo_timestamp) = image.rtt_measurement_due(now_ns) {
+                let mut frame = [0u8; rttm::HEADER_LENGTH];
+                wire::write_rttm(
+                    &mut frame,
+                    rttm::REPLY_FLAG,
+                    image.session_id,
+                    image.stream_id,
+                    echo_timestamp,
+                    0,
+                    endpoint.receiver_id,
+                );
+                endpoint.send(&frame, image.control_address, &self.counters);
             }
             if image.is_expired(now_ns) {
                 let image = self.images.swap_remove(index);

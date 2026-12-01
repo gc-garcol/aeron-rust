@@ -2,6 +2,7 @@
 
 pub mod conductor;
 pub mod config;
+pub mod congestion_control;
 pub mod driver_cnc;
 pub mod flow_control;
 pub mod ipc_publication;
