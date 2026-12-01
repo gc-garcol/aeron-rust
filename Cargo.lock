@@ -79,6 +79,7 @@ name = "aeron-driver"
 version = "0.1.0"
 dependencies = [
  "aeron-agrona",
+ "aeron-client",
  "aeron-protocol",
  "proptest",
  "thiserror",
