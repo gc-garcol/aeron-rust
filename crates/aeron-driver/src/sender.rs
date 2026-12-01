@@ -53,6 +53,13 @@ impl SenderCounters {
     }
 }
 
+/// Intercepts datagrams sent by send channel endpoints, e.g. to simulate loss, reordering
+/// or duplication in tests (upstream `DebugSendChannelEndpoint` loss generators). The
+/// filter calls `send` zero or more times, now or later, for each datagram.
+pub trait SendFilter: Send + Sync + std::fmt::Debug {
+    fn on_send(&self, buffer: &[u8], to: SocketAddr, send: &mut dyn FnMut(&[u8], SocketAddr));
+}
+
 /// Where an endpoint sends data.
 #[derive(Debug)]
 pub enum Destinations {
@@ -85,6 +92,7 @@ pub struct SendChannelEndpoint {
     pub id: i64,
     transport: UdpTransport,
     destinations: Destinations,
+    filter: Option<Arc<dyn SendFilter>>,
 }
 
 impl SendChannelEndpoint {
@@ -93,7 +101,13 @@ impl SendChannelEndpoint {
             id,
             transport,
             destinations,
+            filter: None,
         }
+    }
+
+    /// Routes outgoing datagrams through `filter`.
+    pub fn set_filter(&mut self, filter: Arc<dyn SendFilter>) {
+        self.filter = Some(filter);
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -105,6 +119,16 @@ impl SendChannelEndpoint {
     }
 
     fn send_one(&self, buffer: &[u8], to: SocketAddr, counters: &SenderCounters) -> usize {
+        if let Some(filter) = &self.filter {
+            let transport = &self.transport;
+            filter.on_send(buffer, to, &mut |b, a| {
+                if let Ok(n) = transport.send_to(b, a) {
+                    counters.bytes_sent.get_and_add(n as i64);
+                }
+            });
+            // Datagrams taken by the filter count as sent, like datagrams lost in the network.
+            return buffer.len();
+        }
         match self.transport.send_to(buffer, to) {
             Ok(n) => {
                 counters.bytes_sent.get_and_add(n as i64);

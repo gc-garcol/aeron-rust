@@ -201,7 +201,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
 - [x] 8. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 9. Implement UDP transport in `aeron-driver`
+- [x] 9. Implement UDP transport in `aeron-driver`
   - [x] 9.1 Implement UDP channel transport
     - Socket setup via `std::net` + `socket2`, `so-sndbuf`/`so-rcvbuf`, multicast join on configured interface with `ttl`
     - _Requirements: 10.3_
@@ -242,7 +242,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - DEDICATED, SHARED_NETWORK, SHARED and INVOKER mapping of Conductor, Sender and Receiver agents
     - _Requirements: 9.1_
 
-  - [ ]* 9.11 Write network fault simulation tests
+  - [x]* 9.11 Write network fault simulation tests
     - Loss, reordering and duplication injection via a test transport; verify ordered complete delivery
     - _Requirements: 13.6, 28.3_
 

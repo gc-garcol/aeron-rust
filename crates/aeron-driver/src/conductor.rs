@@ -44,7 +44,9 @@ use crate::receiver::{
     ReceiverCounters,
 };
 use crate::retransmit_handler::RetransmitHandler;
-use crate::sender::{Destinations, SendChannelEndpoint, Sender, SenderCommand, SenderCounters};
+use crate::sender::{
+    Destinations, SendChannelEndpoint, SendFilter, Sender, SenderCommand, SenderCounters,
+};
 use crate::stream_counters::{self, channel_status};
 use crate::system_counters;
 use crate::termination::{validator_from_config, TerminationValidator};
@@ -315,6 +317,7 @@ pub struct DriverConductor {
     /// Receiver run inside the conductor duty cycle until taken by a threading mode.
     receiver: Option<Receiver>,
     next_endpoint_id: i64,
+    send_filter: Option<Arc<dyn SendFilter>>,
     next_session_id: i32,
     timer_check_deadline_ns: i64,
     nano_clock: Arc<dyn NanoClock + Send + Sync>,
@@ -396,6 +399,7 @@ impl DriverConductor {
             conductor_events,
             receiver: Some(receiver),
             next_endpoint_id: 1,
+            send_filter: None,
             next_session_id: initial_session_id(),
             timer_check_deadline_ns: now_ns + config.timer_interval_ns,
             nano_clock,
@@ -450,6 +454,12 @@ impl DriverConductor {
     /// this the conductor runs the sender inside its own duty cycle.
     pub fn take_sender(&mut self) -> Option<Sender> {
         self.sender.take()
+    }
+
+    /// Routes datagrams of send channel endpoints created from now on through `filter`
+    /// (network fault simulation).
+    pub fn set_send_filter(&mut self, filter: Arc<dyn SendFilter>) {
+        self.send_filter = Some(filter);
     }
 
     /// Takes the receiver agent out of the conductor so it can run on its own thread.
@@ -1017,9 +1027,13 @@ impl DriverConductor {
         )
         .map_err(|e| CommandFailure::generic(e.to_string()))?;
         status.set_ordered(channel_status::ACTIVE);
-        let _ = self.sender_proxy.send(SenderCommand::AddEndpoint(Box::new(
-            SendChannelEndpoint::new(id, transport, destinations),
-        )));
+        let mut endpoint = SendChannelEndpoint::new(id, transport, destinations);
+        if let Some(filter) = &self.send_filter {
+            endpoint.set_filter(Arc::clone(filter));
+        }
+        let _ = self
+            .sender_proxy
+            .send(SenderCommand::AddEndpoint(Box::new(endpoint)));
         self.send_endpoints.push(SendEndpointEntry {
             id,
             channel: channel.clone(),
