@@ -151,7 +151,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - _Requirements: 15.3, 15.4, 15.7_
 
 - [ ] 6. Implement Media Driver core in `aeron-driver`
-  - [ ] 6.1 Implement driver configuration and context
+  - [x] 6.1 Implement driver configuration and context
     - Read upstream-named keys from environment variables and system-property-style config (`aeron.dir`, `aeron.threading.mode`, `aeron.term.buffer.length`, `aeron.mtu.length`, timeouts, etc.)
     - _Requirements: 9.1, 9.2_
 
