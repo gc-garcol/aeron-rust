@@ -1,12 +1,20 @@
 //! Shared primitives compatible with Agrona: atomic buffer, ring and broadcast buffers,
 //! counters, error log, idle strategies and agent runner.
 
+pub mod agent;
 pub mod atomic_buffer;
 pub mod broadcast;
 pub mod clock;
 pub mod counters;
 pub mod error_log;
+pub mod idle_strategy;
 pub mod ring_buffer;
+
+pub use agent::{Agent, AgentError, AgentInvoker, AgentResult, AgentRunner, ErrorHandler};
+pub use idle_strategy::{
+    BackoffIdleStrategy, BusySpinIdleStrategy, IdleStrategy, NoOpIdleStrategy,
+    SleepingIdleStrategy, YieldingIdleStrategy,
+};
 
 pub use atomic_buffer::{
     AlignedBuffer, AtomicBuffer, BufferError, BufferResult, MappedBuffer, CACHE_LINE_LENGTH,

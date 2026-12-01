@@ -17,7 +17,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
   - Add a CI workflow running `cargo fmt --check`, `cargo clippy --workspace -- -D warnings` (with `clippy::undocumented_unsafe_blocks` denied to enforce `// SAFETY:` comments) and `cargo test --workspace` on Linux x86_64, Linux aarch64 and macOS aarch64
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.6_
 
-- [ ] 2. Implement shared primitives in `aeron-agrona`
+- [x] 2. Implement shared primitives in `aeron-agrona`
   - [x] 2.1 Implement `AtomicBuffer`
     - Plain get/put, get-volatile (acquire), put-ordered (release), compare-and-set and get-and-add for i32/i64; little-endian storage on all hosts
     - Feature-gated bounds checking returning `BufferError::OutOfBounds`; alignment checking for atomic ops returning `BufferError::Misaligned`
@@ -71,7 +71,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Agrona error-log layout (length, observation count, last/first timestamp, encoded error); increment observation count for duplicate errors
     - _Requirements: 4.6_
 
-  - [ ] 2.13 Implement `IdleStrategy` variants and `AgentRunner`
+  - [x] 2.13 Implement `IdleStrategy` variants and `AgentRunner`
     - Busy-spin, yielding, sleeping and backoff strategies; `Agent` trait with `do_work()`, `on_start`, `on_close`; `AgentRunner` on a `std` thread and `AgentInvoker` for inline invocation
     - _Requirements: 9.1_
 
