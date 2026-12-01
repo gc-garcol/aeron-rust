@@ -115,7 +115,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Term length validation (power of 2, 64 KiB to 1 GiB); `compute_position`, `compute_term_id_from_position`, `compute_term_offset_from_position`
     - _Requirements: 7.1, 7.2, 7.5_
 
-  - [ ]* 3.10 Write property test for position arithmetic
+  - [x]* 3.10 Write property test for position arithmetic
     - **Property 9: Position / (termId, termOffset) round-trip**
     - **Validates: Requirements 7.5, 7.7**
 
