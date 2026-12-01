@@ -3,6 +3,8 @@
 
 pub mod atomic_buffer;
 pub mod broadcast;
+pub mod clock;
+pub mod counters;
 pub mod ring_buffer;
 
 pub use atomic_buffer::{
@@ -11,6 +13,8 @@ pub use atomic_buffer::{
 pub use broadcast::{
     BroadcastError, BroadcastReceiver, BroadcastTransmitter, CopyBroadcastReceiver,
 };
+pub use clock::{CachedClock, EpochClock, NanoClock, SystemEpochClock, SystemNanoClock};
+pub use counters::{AtomicCounter, CountersError, CountersManager, CountersReader};
 pub use ring_buffer::{ManyToOneRingBuffer, OneToOneRingBuffer, RingBuffer, RingBufferError};
 
 /// Action returned by controlled handlers (Agrona `ControlledMessageHandler.Action`).

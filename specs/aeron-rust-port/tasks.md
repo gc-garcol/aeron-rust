@@ -58,7 +58,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - **Property 4: Broadcast lapped detection**
     - **Validates: Requirements 3.7**
 
-  - [ ] 2.10 Implement `CountersManager` and `CountersReader`
+  - [x] 2.10 Implement `CountersManager` and `CountersReader`
     - Metadata record (state, type id, free-for-reuse deadline, 112-byte key, 380-byte label) and 128-byte value record
     - `allocate` writes ALLOCATED state and returns the id; `free` sets RECLAIMED and reuses ids only after the free-for-reuse timeout; out-of-capacity error when full
     - _Requirements: 4.1, 4.2, 4.3, 4.4_
