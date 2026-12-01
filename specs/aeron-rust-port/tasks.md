@@ -89,7 +89,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - **Property 6: Frame bytes decode/encode round-trip**
     - **Validates: Requirements 5.8**
 
-  - [ ]* 3.4 Write unit tests for frame decode errors and upstream fixtures
+  - [x]* 3.4 Write unit tests for frame decode errors and upstream fixtures
     - Short datagrams, wrong version, unknown frame type; decode fixture frames under `interop/fixtures/frames/` and compare with recorded values
     - _Requirements: 5.3, 5.4, 5.5, 5.9_
 
