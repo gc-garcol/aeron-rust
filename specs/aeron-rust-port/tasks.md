@@ -24,7 +24,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Support heap-backed and mmap-backed regions; document every `unsafe` block with `// SAFETY:`
     - _Requirements: 2.1, 2.2, 2.3, 2.4, 1.6_
 
-  - [ ]* 2.2 Write property test for `AtomicBuffer`
+  - [x]* 2.2 Write property test for `AtomicBuffer`
     - **Property 1: Atomic buffer put/get round-trip**
     - **Validates: Requirements 2.2, 2.5**
 
