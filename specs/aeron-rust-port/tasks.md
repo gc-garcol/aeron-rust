@@ -81,7 +81,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Return `FrameError::Malformed`, `FrameError::UnsupportedVersion` and `FrameError::UnknownType` as appropriate
     - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5_
 
-  - [ ]* 3.2 Write property test for frame header round-trip
+  - [x]* 3.2 Write property test for frame header round-trip
     - **Property 5: Frame header encode/decode round-trip**
     - **Validates: Requirements 5.1, 5.7**
 
