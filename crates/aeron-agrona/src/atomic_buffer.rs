@@ -307,6 +307,27 @@ impl<'a> AtomicBuffer<'a> {
             .is_ok())
     }
 
+    /// Atomic compare-and-exchange of an `i64`: `Ok(previous)` when swapped, otherwise
+    /// `Err(witness)` with the value actually found.
+    #[inline]
+    pub fn compare_and_exchange_i64(
+        &self,
+        index: usize,
+        expected: i64,
+        update: i64,
+    ) -> BufferResult<Result<i64, i64>> {
+        Ok(self
+            .atomic_i64(index)?
+            .compare_exchange(
+                expected.to_le(),
+                update.to_le(),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .map(i64::from_le)
+            .map_err(i64::from_le))
+    }
+
     /// Atomic get-and-add of an `i64`; returns the previous value.
     #[inline]
     pub fn get_and_add_i64(&self, index: usize, delta: i64) -> BufferResult<i64> {

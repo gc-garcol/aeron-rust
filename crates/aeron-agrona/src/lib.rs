@@ -2,10 +2,25 @@
 //! counters, error log, idle strategies and agent runner.
 
 pub mod atomic_buffer;
+pub mod ring_buffer;
 
 pub use atomic_buffer::{
     AlignedBuffer, AtomicBuffer, BufferError, BufferResult, MappedBuffer, CACHE_LINE_LENGTH,
 };
+pub use ring_buffer::{ManyToOneRingBuffer, OneToOneRingBuffer, RingBuffer, RingBufferError};
+
+/// Action returned by controlled handlers (Agrona `ControlledMessageHandler.Action`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlledAction {
+    /// Abort the current read; the message is not consumed and will be redelivered.
+    Abort,
+    /// Stop after the current message; it is consumed.
+    Break,
+    /// Consume the current message and commit progress so far.
+    Commit,
+    /// Continue processing.
+    Continue,
+}
 
 /// Rounds `value` up to the next multiple of `alignment` (which must be a power of two).
 #[inline]

@@ -32,7 +32,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Out-of-bounds access and misaligned atomic access
     - _Requirements: 2.3, 2.4_
 
-  - [ ] 2.4 Implement `ManyToOneRingBuffer` and `OneToOneRingBuffer`
+  - [x] 2.4 Implement `ManyToOneRingBuffer` and `OneToOneRingBuffer`
     - Record layout (length, type, payload, 8-byte alignment) and trailer (tail, head cache, head, correlation counter, consumer heartbeat) at Agrona 1.53.0-compatible offsets
     - `write` returns an error for messages above max message length and `false` when capacity is insufficient; `read(handler, limit)`
     - _Requirements: 3.1, 3.3, 3.4, 3.5_
