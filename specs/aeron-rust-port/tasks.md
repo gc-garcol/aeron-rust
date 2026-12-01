@@ -174,7 +174,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Invalid URI and conflicting parameter errors, invalid term length, linger behavior, client timeout, active driver detection
     - _Requirements: 7.2, 8.6, 8.7, 9.5, 9.6_
 
-- [ ] 7. Implement the client API in `aeron-client`
+- [x] 7. Implement the client API in `aeron-client`
   - [x] 7.1 Implement `Aeron` connect and `ClientConductor`
     - Map the CnC file, validate CnC major version (version mismatch error), send commands, dispatch broadcast responses, keepalive, driver timeout detection with error handler and resource close
     - Invoke available/unavailable image handlers on subscriptions
@@ -194,7 +194,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Run an embedded driver in INVOKER mode within the test
     - **Validates: Requirements 11.4**
 
-  - [ ]* 7.5 Write unit tests for offer results
+  - [x]* 7.5 Write unit tests for offer results
     - NOT_CONNECTED, BACK_PRESSURED, ADMIN_ACTION, CLOSED, MAX_POSITION_EXCEEDED, CnC version mismatch
     - _Requirements: 8.4, 14.4, 14.5, 14.6, 14.7, 14.8_
 

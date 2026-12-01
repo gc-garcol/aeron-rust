@@ -810,7 +810,9 @@ impl DriverConductor {
             let index = (active_index + i) % PARTITION_COUNT;
             metadata.initialise_tail_with_term_id(
                 index,
-                term_id.wrapping_add(i as i32) - PARTITION_COUNT as i32,
+                term_id
+                    .wrapping_add(i as i32)
+                    .wrapping_sub(PARTITION_COUNT as i32),
             );
         }
         metadata.set_active_term_count_ordered(term_id.wrapping_sub(initial_term_id));
