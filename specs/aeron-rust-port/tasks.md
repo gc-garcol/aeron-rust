@@ -281,7 +281,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
   - [x]* 12.3 Write unit tests for SBE schema mismatch and forward compatibility
     - _Requirements: 16.3, 16.4_
 
-- [ ] 13. Implement the Catalog in `aeron-archive`
+- [x] 13. Implement the Catalog in `aeron-archive`
   - [x] 13.1 Implement `Catalog`
     - Header and `RecordingDescriptor` layout compatible with upstream; load existing descriptors and continue recording ids; header/checksum validation with descriptive startup error
     - _Requirements: 18.1, 18.2, 18.5_
@@ -290,7 +290,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - **Property 14: Catalog descriptor round-trip**
     - **Validates: Requirements 18.6**
 
-  - [ ]* 13.3 Write unit tests for invalid Catalog
+  - [x]* 13.3 Write unit tests for invalid Catalog
     - Corrupt header and invalid checksum refuse startup
     - _Requirements: 18.5_
 
