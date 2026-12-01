@@ -110,7 +110,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Bad prefix, unsupported media, malformed key-value pairs; verify reported error position
     - _Requirements: 6.3_
 
-  - [ ] 3.9 Implement `LogBufferDescriptor` and position arithmetic
+  - [x] 3.9 Implement `LogBufferDescriptor` and position arithmetic
     - Layout of 3 Term_Buffers + Log_Metadata (tail counters, active term count, default frame header, MTU, term length, page size, correlation id, status flags) at upstream offsets
     - Term length validation (power of 2, 64 KiB to 1 GiB); `compute_position`, `compute_term_id_from_position`, `compute_term_offset_from_position`
     - _Requirements: 7.1, 7.2, 7.5_

@@ -2,6 +2,7 @@
 //! layout, CnC layout.
 
 pub mod frame;
+pub mod logbuffer;
 pub mod printer;
 pub mod uri;
 
