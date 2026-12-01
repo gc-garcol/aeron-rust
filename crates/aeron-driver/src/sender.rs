@@ -398,7 +398,18 @@ impl Sender {
                 let sm = StatusMessageView(frame);
                 self.counters.status_messages_received.increment();
                 self.endpoints[endpoint_index].on_status_message(&sm, src, now_ns);
-                if let Some(index) = find(&self.publications, sm.session_id(), sm.stream_id()) {
+                if sm.session_id() == 0 && sm.stream_id() == 0 && sm.is_setup_requested() {
+                    // A multi-destination receiver asks every publication for a SETUP.
+                    for p in self
+                        .publications
+                        .iter_mut()
+                        .filter(|p| p.endpoint_id == endpoint_id)
+                    {
+                        p.on_status_message(&sm, src, now_ns);
+                    }
+                } else if let Some(index) =
+                    find(&self.publications, sm.session_id(), sm.stream_id())
+                {
                     self.publications[index].on_status_message(&sm, src, now_ns);
                 }
             }

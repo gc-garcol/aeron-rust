@@ -6,6 +6,8 @@ pub mod driver_cnc;
 pub mod flow_control;
 pub mod ipc_publication;
 pub mod network_publication;
+pub mod publication_image;
+pub mod receiver;
 pub mod sender;
 pub mod stream_counters;
 pub mod system_counters;

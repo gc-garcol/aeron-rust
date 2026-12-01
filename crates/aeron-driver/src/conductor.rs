@@ -32,6 +32,13 @@ use crate::ipc_publication::{
     UntetheredState,
 };
 use crate::network_publication::{NetworkPublication, PublicationShared, SenderPublication};
+use crate::publication_image::{
+    ImageShared, ImageSubscriber, PublicationImage, PublicationImageState, ReceiverImage,
+};
+use crate::receiver::{
+    ConductorEvent, CreateImageRequest, ReceiveChannelEndpoint, Receiver, ReceiverCommand,
+    ReceiverCounters,
+};
 use crate::sender::{Destinations, SendChannelEndpoint, Sender, SenderCommand, SenderCounters};
 use crate::stream_counters::{self, channel_status};
 use crate::system_counters;
@@ -199,11 +206,20 @@ struct SubscriptionLink {
     session_id: Option<i32>,
     tether: bool,
     rejoin: bool,
+    /// Receive endpoint for UDP subscriptions, `None` for IPC.
+    endpoint_id: Option<i64>,
 }
 
 impl SubscriptionLink {
+    fn matches_image(&self, image: &PublicationImage) -> bool {
+        self.endpoint_id == Some(image.endpoint_id)
+            && image.stream_id == self.stream_id
+            && self.session_id.is_none_or(|s| s == image.session_id)
+    }
+
     fn matches(&self, publication: &IpcPublication) -> bool {
-        publication.stream_id() == self.stream_id
+        self.endpoint_id.is_none()
+            && publication.stream_id() == self.stream_id
             && self
                 .session_id
                 .is_none_or(|s| s == publication.session_id())
@@ -264,6 +280,15 @@ struct SendEndpointEntry {
     status: AtomicCounter<'static>,
 }
 
+/// A receive channel endpoint as tracked by the conductor (the socket is owned by the receiver).
+#[derive(Debug)]
+struct ReceiveEndpointEntry {
+    id: i64,
+    channel: UdpChannel,
+    ref_count: i32,
+    status: AtomicCounter<'static>,
+}
+
 /// The driver conductor agent.
 pub struct DriverConductor {
     config: DriverConfig,
@@ -278,6 +303,12 @@ pub struct DriverConductor {
     sender_proxy: mpsc::Sender<SenderCommand>,
     /// Sender run inside the conductor duty cycle until taken by a threading mode.
     sender: Option<Sender>,
+    receive_endpoints: Vec<ReceiveEndpointEntry>,
+    images: Vec<PublicationImage>,
+    receiver_proxy: mpsc::Sender<ReceiverCommand>,
+    conductor_events: mpsc::Receiver<ConductorEvent>,
+    /// Receiver run inside the conductor duty cycle until taken by a threading mode.
+    receiver: Option<Receiver>,
     next_endpoint_id: i64,
     next_session_id: i32,
     timer_check_deadline_ns: i64,
@@ -334,6 +365,15 @@ impl DriverConductor {
             config.send_to_status_poll_ratio,
             cnc.file(),
         );
+        let (receiver_proxy, receiver_commands) = mpsc::channel();
+        let (event_sender, conductor_events) = mpsc::channel();
+        let receiver = Receiver::new(
+            receiver_commands,
+            event_sender,
+            ReceiverCounters::new(cnc.system_counters()),
+            Arc::clone(&nano_clock),
+            cnc.file(),
+        );
         Ok(Self {
             client_proxy: ClientProxy { transmitter },
             clients: Vec::new(),
@@ -345,6 +385,11 @@ impl DriverConductor {
             send_endpoints: Vec::new(),
             sender_proxy,
             sender: Some(sender),
+            receive_endpoints: Vec::new(),
+            images: Vec::new(),
+            receiver_proxy,
+            conductor_events,
+            receiver: Some(receiver),
             next_endpoint_id: 1,
             next_session_id: initial_session_id(),
             timer_check_deadline_ns: now_ns + config.timer_interval_ns,
@@ -400,6 +445,16 @@ impl DriverConductor {
     /// this the conductor runs the sender inside its own duty cycle.
     pub fn take_sender(&mut self) -> Option<Sender> {
         self.sender.take()
+    }
+
+    /// Takes the receiver agent out of the conductor so it can run on its own thread.
+    pub fn take_receiver(&mut self) -> Option<Receiver> {
+        self.receiver.take()
+    }
+
+    /// Number of network images (for tests and diagnostics).
+    pub fn image_count(&self) -> usize {
+        self.images.len()
     }
 
     /// Number of live network publications (for tests and diagnostics).
@@ -1257,6 +1312,306 @@ impl DriverConductor {
         }
     }
 
+    fn get_or_create_receive_endpoint(
+        &mut self,
+        channel: &UdpChannel,
+    ) -> Result<usize, CommandFailure> {
+        if let Some(index) = self
+            .receive_endpoints
+            .iter()
+            .position(|e| e.channel.canonical_form() == channel.canonical_form())
+        {
+            return Ok(index);
+        }
+        if channel.remote_data().is_none() && !channel.has_explicit_control() {
+            return Err(CommandFailure::invalid_channel(format!(
+                "subscription channel requires an endpoint or control: channel={}",
+                channel.original()
+            )));
+        }
+        let transport =
+            UdpTransport::open_receive(channel, &SocketDefaults::from_config(&self.config))
+                .map_err(|e| {
+                    CommandFailure::new(
+                        ErrorCode::ChannelEndpointError,
+                        format!("{e}: channel={}", channel.original()),
+                    )
+                })?;
+        let id = self.next_endpoint_id;
+        self.next_endpoint_id += 1;
+        let status = stream_counters::allocate_channel_status(
+            self.cnc.counters(),
+            stream_counters::RECEIVE_CHANNEL_STATUS_NAME,
+            aeron_protocol::counter_types::DRIVER_RECEIVE_CHANNEL_STATUS_TYPE_ID,
+            id,
+            channel.original(),
+        )
+        .map_err(|e| CommandFailure::generic(e.to_string()))?;
+        status.set_ordered(channel_status::ACTIVE);
+        let receiver_id = random_i64();
+        let _ = self
+            .receiver_proxy
+            .send(ReceiverCommand::AddEndpoint(Box::new(
+                ReceiveChannelEndpoint::new(id, transport, channel.clone(), receiver_id),
+            )));
+        self.receive_endpoints.push(ReceiveEndpointEntry {
+            id,
+            channel: channel.clone(),
+            ref_count: 0,
+            status,
+        });
+        Ok(self.receive_endpoints.len() - 1)
+    }
+
+    /// Links a UDP subscription to an image: allocates its position at the join position
+    /// and sends `ON_AVAILABLE_IMAGE`.
+    fn link_image(&mut self, image_index: usize, subscription_index: usize) -> CommandOutcome {
+        let sub = &self.subscription_links[subscription_index];
+        let image = &mut self.images[image_index];
+        let join_position = image.join_position();
+        let position = stream_counters::allocate_subscriber_position(
+            self.cnc.counters(),
+            sub.client_id,
+            sub.registration_id,
+            image.session_id,
+            sub.stream_id,
+            &sub.channel,
+            join_position,
+        )
+        .map_err(|e| CommandFailure::generic(e.to_string()))?;
+        let _ = self
+            .cnc
+            .counters()
+            .set_counter_reference_id(position.id(), image.correlation_id);
+        position.set_ordered(join_position);
+        if image.subscribers.is_empty() {
+            image.shared().set_min_subscriber_position(join_position);
+        }
+        image.subscribers.push(ImageSubscriber {
+            subscription_registration_id: sub.registration_id,
+            position,
+        });
+        self.client_proxy.on_available_image(
+            image.correlation_id,
+            image.stream_id,
+            image.session_id,
+            sub.registration_id,
+            position.id(),
+            &image.log_file().to_string_lossy(),
+            &image.source_identity,
+        );
+        Ok(())
+    }
+
+    fn process_events(&mut self) -> usize {
+        let mut work = 0;
+        while let Ok(event) = self.conductor_events.try_recv() {
+            work += 1;
+            match event {
+                ConductorEvent::CreateImage(request) => {
+                    if let Err(failure) = self.on_create_image(&request) {
+                        self.record_error(&failure.message);
+                    }
+                }
+            }
+        }
+        work
+    }
+
+    /// Creates an image for a SETUP received on a subscribed endpoint (Req 10.2).
+    fn on_create_image(&mut self, request: &CreateImageRequest) -> CommandOutcome {
+        let matching: Vec<usize> = (0..self.subscription_links.len())
+            .filter(|&i| {
+                let link = &self.subscription_links[i];
+                link.endpoint_id == Some(request.endpoint_id)
+                    && link.stream_id == request.stream_id
+                    && link.session_id.is_none_or(|s| s == request.session_id)
+            })
+            .collect();
+        if matching.is_empty()
+            || self.images.iter().any(|i| {
+                i.endpoint_id == request.endpoint_id
+                    && i.session_id == request.session_id
+                    && i.stream_id == request.stream_id
+                    && i.state() == PublicationImageState::Active
+            })
+        {
+            return Ok(());
+        }
+        let Some(endpoint) = self
+            .receive_endpoints
+            .iter()
+            .find(|e| e.id == request.endpoint_id)
+        else {
+            return Ok(());
+        };
+        let uri = endpoint.channel.uri().clone();
+        let channel = endpoint.channel.original().to_string();
+        let correlation_id = self.cnc.to_driver().next_correlation_id();
+        let term_length = request.term_length as usize;
+        let log_file = self
+            .config
+            .aeron_dir
+            .join("images")
+            .join(format!("{correlation_id}.logbuffer"));
+        let log_buffers = LogBuffers::create(
+            &log_file,
+            request.term_length,
+            self.config.file_page_size as i32,
+        )
+        .map_err(|e| {
+            CommandFailure::new(
+                ErrorCode::StorageSpace,
+                format!("failed to create image log: {e}"),
+            )
+        })?;
+        let metadata = log_buffers.metadata();
+        let mut default_header = [0u8; data::HEADER_LENGTH];
+        default_header[aeron_protocol::frame::TYPE_FIELD_OFFSET
+            ..aeron_protocol::frame::TYPE_FIELD_OFFSET + 2]
+            .copy_from_slice(&aeron_protocol::frame::frame_type::DATA.to_le_bytes());
+        default_header[data::SESSION_ID_FIELD_OFFSET..data::SESSION_ID_FIELD_OFFSET + 4]
+            .copy_from_slice(&request.session_id.to_le_bytes());
+        default_header[data::STREAM_ID_FIELD_OFFSET..data::STREAM_ID_FIELD_OFFSET + 4]
+            .copy_from_slice(&request.stream_id.to_le_bytes());
+        metadata.store_default_frame_header(&default_header);
+        metadata.set_correlation_id(correlation_id);
+        metadata.set_initial_term_id(request.initial_term_id);
+        metadata.set_mtu_length(request.mtu_length);
+        metadata.set_log_type(aeron_protocol::logbuffer::LOG_BUFFER_TYPE_PUBLICATION_IMAGE);
+        metadata.set_active_transport_count(1);
+        metadata.set_end_of_stream_position(i64::MAX);
+        metadata.set_is_connected(true);
+
+        let join_position = compute_position(
+            request.active_term_id,
+            request.term_offset,
+            position_bits_to_shift(request.term_length),
+            request.initial_term_id,
+        );
+        let counters = self.cnc.counters();
+        let hwm = stream_counters::allocate_named_stream_counter(
+            counters,
+            stream_counters::RECEIVER_HWM_NAME,
+            aeron_protocol::counter_types::DRIVER_RECEIVER_HWM_TYPE_ID,
+            0,
+            correlation_id,
+            request.session_id,
+            request.stream_id,
+            &channel,
+        )
+        .map_err(|e| CommandFailure::generic(e.to_string()))?;
+        let rebuild = match stream_counters::allocate_named_stream_counter(
+            counters,
+            stream_counters::RECEIVER_POS_NAME,
+            aeron_protocol::counter_types::DRIVER_RECEIVER_POS_TYPE_ID,
+            0,
+            correlation_id,
+            request.session_id,
+            request.stream_id,
+            &channel,
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = counters.free(hwm.id());
+                return Err(CommandFailure::generic(e.to_string()));
+            }
+        };
+        hwm.set_ordered(join_position);
+        rebuild.set_ordered(join_position);
+
+        let initial_window = uri_param(&uri, param::RECEIVER_WINDOW, parse_size)?
+            .map(|v| v as usize)
+            .unwrap_or(self.config.initial_window_length);
+        let receiver_window = initial_window.min(term_length / 2) as i32;
+
+        let log_buffers = Arc::new(log_buffers);
+        let shared = Arc::new(ImageShared::new(join_position));
+        let now_ns = self.nano_clock.nano_time();
+        let _ = self
+            .receiver_proxy
+            .send(ReceiverCommand::AddImage(Box::new(ReceiverImage::new(
+                correlation_id,
+                request.endpoint_id,
+                request.session_id,
+                request.stream_id,
+                request.control_address,
+                join_position,
+                receiver_window,
+                self.config.image_liveness_timeout_ns,
+                self.config.status_message_timeout_ns,
+                hwm,
+                rebuild,
+                Arc::clone(&shared),
+                Arc::clone(&log_buffers),
+                now_ns,
+            ))));
+        self.images.push(PublicationImage::new(
+            correlation_id,
+            request.endpoint_id,
+            request.session_id,
+            request.stream_id,
+            UdpChannel::source_identity(&request.source_address),
+            join_position,
+            self.config.publication_linger_timeout_ns,
+            hwm,
+            rebuild,
+            shared,
+            log_buffers,
+            log_file,
+        ));
+        let image_index = self.images.len() - 1;
+        for subscription_index in matching {
+            if let Err(failure) = self.link_image(image_index, subscription_index) {
+                self.record_error(&failure.message);
+            }
+        }
+        Ok(())
+    }
+
+    fn check_images(&mut self, now_ns: i64) {
+        let mut index = 0;
+        while index < self.images.len() {
+            let (went_inactive, releasable) = self.images[index].on_time_event(now_ns);
+            if went_inactive {
+                let image = &self.images[index];
+                for subscriber in &image.subscribers {
+                    if let Some(sub) = self
+                        .subscription_links
+                        .iter()
+                        .find(|s| s.registration_id == subscriber.subscription_registration_id)
+                    {
+                        self.client_proxy.on_unavailable_image(
+                            image.correlation_id,
+                            sub.registration_id,
+                            sub.stream_id,
+                            &sub.channel,
+                        );
+                    }
+                }
+            }
+            if releasable {
+                let image = self.images.swap_remove(index);
+                let counters = self.cnc.counters();
+                for subscriber in &image.subscribers {
+                    let _ = counters.free(subscriber.position.id());
+                }
+                let _ = counters.free(image.hwm.id());
+                let _ = counters.free(image.rebuild.id());
+                let log_file = image.log_file().clone();
+                drop(image);
+                if std::fs::remove_file(&log_file).is_err() {
+                    self.cnc
+                        .system_counters()
+                        .get(system_counters::FREE_FAILS)
+                        .increment();
+                }
+                continue;
+            }
+            index += 1;
+        }
+    }
+
     /// Creates and initialises a publication log buffer (`newPublicationLog` +
     /// `initialiseLogBufferPosition`). Returns the log, its file and the start position.
     fn create_publication_log(
@@ -1449,10 +1804,10 @@ impl DriverConductor {
         client_id: i64,
     ) -> CommandOutcome {
         let uri = Self::parse_channel(channel)?;
-        if !uri.is_ipc() || uri.is_spy() {
+        if uri.is_spy() {
             return Err(CommandFailure::new(
                 ErrorCode::NotSupported,
-                format!("UDP and spy subscriptions are not supported yet: channel={channel}"),
+                format!("spy subscriptions are not supported yet: channel={channel}"),
             ));
         }
         let session_id = uri_i32(&uri, param::SESSION_ID)?;
@@ -1460,7 +1815,28 @@ impl DriverConductor {
             uri_param(&uri, param::TETHER, parse_bool)?.unwrap_or(self.config.tether_subscriptions);
         let rejoin =
             uri_param(&uri, param::REJOIN, parse_bool)?.unwrap_or(self.config.rejoin_stream);
+        let udp_channel =
+            if uri.is_udp() {
+                Some(UdpChannel::from_uri(uri, channel).map_err(|e| {
+                    CommandFailure::invalid_channel(format!("{e}: channel={channel}"))
+                })?)
+            } else {
+                None
+            };
         self.get_or_add_client(client_id)?;
+        let (endpoint_id, status_id) = match &udp_channel {
+            Some(udp_channel) => {
+                let index = self.get_or_create_receive_endpoint(udp_channel)?;
+                let entry = &mut self.receive_endpoints[index];
+                entry.ref_count += 1;
+                let _ = self.receiver_proxy.send(ReceiverCommand::AddSubscription {
+                    endpoint_id: entry.id,
+                    stream_id,
+                });
+                (Some(entry.id), entry.status.id())
+            }
+            None => (None, NO_ID_ALLOCATED),
+        };
 
         self.subscription_links.push(SubscriptionLink {
             registration_id,
@@ -1470,14 +1846,27 @@ impl DriverConductor {
             session_id,
             tether,
             rejoin,
+            endpoint_id,
         });
         self.client_proxy.send(
             event::ON_SUBSCRIPTION_READY,
             &SubscriptionReady {
                 correlation_id: registration_id,
-                channel_status_indicator_id: NO_ID_ALLOCATED,
+                channel_status_indicator_id: status_id,
             },
         );
+        if endpoint_id.is_some() {
+            let subscription_index = self.subscription_links.len() - 1;
+            for image_index in 0..self.images.len() {
+                if self.subscription_links[subscription_index]
+                    .matches_image(&self.images[image_index])
+                    && self.images[image_index].state() == PublicationImageState::Active
+                {
+                    self.link_image(image_index, subscription_index)?;
+                }
+            }
+            return Ok(());
+        }
         let subscription_index = self.subscription_links.len() - 1;
         for publication_index in 0..self.ipc_publications.len() {
             let publication = &self.ipc_publications[publication_index];
@@ -1490,11 +1879,45 @@ impl DriverConductor {
         Ok(())
     }
 
-    /// Detaches and frees a subscription's positions from all publications.
-    fn cleanup_subscription_link(&mut self, registration_id: i64) {
+    /// Detaches and frees a subscription's positions from all publications and images.
+    fn cleanup_subscription_link(&mut self, link: &SubscriptionLink) {
+        let registration_id = link.registration_id;
         for publication in &mut self.ipc_publications {
             if let Some(counter_id) = publication.remove_subscriber(registration_id) {
                 let _ = self.cnc.counters().free(counter_id);
+            }
+        }
+        for image in &mut self.images {
+            if let Some(index) = image
+                .subscribers
+                .iter()
+                .position(|s| s.subscription_registration_id == registration_id)
+            {
+                let subscriber = image.subscribers.swap_remove(index);
+                let _ = self.cnc.counters().free(subscriber.position.id());
+            }
+        }
+        if let Some(endpoint_id) = link.endpoint_id {
+            let _ = self
+                .receiver_proxy
+                .send(ReceiverCommand::RemoveSubscription {
+                    endpoint_id,
+                    stream_id: link.stream_id,
+                });
+            if let Some(index) = self
+                .receive_endpoints
+                .iter()
+                .position(|e| e.id == endpoint_id)
+            {
+                self.receive_endpoints[index].ref_count -= 1;
+                if self.receive_endpoints[index].ref_count <= 0 {
+                    let entry = self.receive_endpoints.swap_remove(index);
+                    entry.status.set_ordered(channel_status::CLOSING);
+                    let _ = self
+                        .receiver_proxy
+                        .send(ReceiverCommand::RemoveEndpoint(entry.id));
+                    let _ = self.cnc.counters().free(entry.status.id());
+                }
             }
         }
     }
@@ -1504,16 +1927,18 @@ impl DriverConductor {
         registration_id: i64,
         correlation_id: i64,
     ) -> CommandOutcome {
-        let before = self.subscription_links.len();
-        self.subscription_links
-            .retain(|s| s.registration_id != registration_id);
-        if self.subscription_links.len() == before {
+        let Some(index) = self
+            .subscription_links
+            .iter()
+            .position(|s| s.registration_id == registration_id)
+        else {
             return Err(CommandFailure::new(
                 ErrorCode::UnknownSubscription,
                 format!("unknown subscription: {registration_id}"),
             ));
-        }
-        self.cleanup_subscription_link(registration_id);
+        };
+        let link = self.subscription_links.remove(index);
+        self.cleanup_subscription_link(&link);
         self.client_proxy.operation_succeeded(correlation_id);
         Ok(())
     }
@@ -1607,6 +2032,7 @@ impl DriverConductor {
         self.check_clients(now_ms);
         self.check_ipc_publications(now_ns);
         self.check_network_publications(now_ns);
+        self.check_images(now_ns);
         1
     }
 
@@ -1662,7 +2088,7 @@ impl DriverConductor {
                 .partition(|s| s.client_id == client_id);
             self.subscription_links = kept;
             for sub in closed {
-                self.cleanup_subscription_link(sub.registration_id);
+                self.cleanup_subscription_link(&sub);
             }
 
             // Counters are freed and reported unavailable.
@@ -1783,16 +2209,21 @@ impl DriverConductor {
             .iter_mut()
             .map(|p| p.update_publisher_position_and_limit())
             .sum();
-        ipc + network
+        let images: usize = self.images.iter_mut().map(|i| i.track_subscribers()).sum();
+        ipc + network + images
     }
 
     /// One duty cycle: commands, timers and stream positions.
     pub fn do_work_at(&mut self, now_ns: i64) -> usize {
         let mut work = self.process_commands();
+        work += self.process_events();
         work += self.process_timers(now_ns);
         work += self.track_stream_positions();
         if let Some(sender) = self.sender.as_mut() {
             work += sender.do_work_at(now_ns);
+        }
+        if let Some(receiver) = self.receiver.as_mut() {
+            work += receiver.do_work_at(now_ns);
         }
         work
     }
@@ -1816,6 +2247,20 @@ impl Agent for DriverConductor {
     fn role_name(&self) -> &str {
         "driver-conductor"
     }
+}
+
+/// Random 64-bit id (receiver ids).
+fn random_i64() -> i64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+    );
+    hasher.finish() as i64
 }
 
 /// Randomised starting id (`BitUtil.generateRandomisedId`).

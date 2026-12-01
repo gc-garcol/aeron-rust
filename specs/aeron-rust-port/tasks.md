@@ -218,7 +218,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - **Property 11: Unicast sender limit is monotonic**
     - **Validates: Requirements 12.6**
 
-  - [ ] 9.5 Implement `Receiver` and network `Image` creation
+  - [x] 9.5 Implement `Receiver` and network `Image` creation
     - Receive frames, create Images on matching SETUP and notify the conductor (on available image), write into Image log buffers, send SMs, mark Images inactive on liveness timeout (on unavailable image), respond to RTTM requests
     - _Requirements: 10.2, 10.6, 13.5_
 
