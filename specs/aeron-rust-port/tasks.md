@@ -54,7 +54,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Record and trailer layout compatible with Agrona; lapped detection and lapped count on the receiver; copy-receiver helper for the client side
     - _Requirements: 3.6, 3.7_
 
-  - [ ]* 2.9 Write property test for broadcast lapping
+  - [x]* 2.9 Write property test for broadcast lapping
     - **Property 4: Broadcast lapped detection**
     - **Validates: Requirements 3.7**
 
