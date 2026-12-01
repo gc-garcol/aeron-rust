@@ -162,3 +162,71 @@ pub fn allocate_client_heartbeat<'a, C: EpochClock>(
     manager.set_counter_owner_id(id, client_id)?;
     AtomicCounter::new(manager.reader().values_buffer(), id)
 }
+
+/// Sender position counter name.
+pub const SENDER_POSITION_NAME: &str = "snd-pos";
+/// Sender limit counter name.
+pub const SENDER_LIMIT_NAME: &str = "snd-lmt";
+/// Receiver high-water-mark counter name.
+pub const RECEIVER_HWM_NAME: &str = "rcv-hwm";
+/// Receiver position counter name.
+pub const RECEIVER_POS_NAME: &str = "rcv-pos";
+/// Send channel status counter name.
+pub const SEND_CHANNEL_STATUS_NAME: &str = "snd-channel";
+/// Receive channel status counter name.
+pub const RECEIVE_CHANNEL_STATUS_NAME: &str = "rcv-channel";
+
+/// Channel endpoint status values (`ChannelEndpointStatus`).
+pub mod channel_status {
+    pub const INITIALIZING: i64 = 0;
+    pub const ERRORED: i64 = -1;
+    pub const ACTIVE: i64 = 1;
+    pub const CLOSING: i64 = 2;
+}
+
+/// Allocates a per-stream counter with the given name and type (sender position/limit,
+/// receiver hwm/position).
+#[allow(clippy::too_many_arguments)]
+pub fn allocate_named_stream_counter<'a, C: EpochClock>(
+    manager: &mut CountersManager<'a, C>,
+    name: &str,
+    type_id: i32,
+    client_id: i64,
+    registration_id: i64,
+    session_id: i32,
+    stream_id: i32,
+    channel: &str,
+) -> Result<AtomicCounter<'a>, CountersError> {
+    allocate_stream_counter(
+        manager,
+        name,
+        type_id,
+        client_id,
+        registration_id,
+        session_id,
+        stream_id,
+        channel,
+        None,
+    )
+}
+
+/// Channel endpoint status counter (`ChannelEndpointStatus.allocate`): key = length-prefixed
+/// channel, label `name: channel`.
+pub fn allocate_channel_status<'a, C: EpochClock>(
+    manager: &mut CountersManager<'a, C>,
+    name: &str,
+    type_id: i32,
+    registration_id: i64,
+    channel: &str,
+) -> Result<AtomicCounter<'a>, CountersError> {
+    let channel_ascii = ascii_truncated(channel, aeron_agrona::counters::MAX_KEY_LENGTH - 4);
+    let mut key = Vec::with_capacity(4 + channel_ascii.len());
+    key.extend_from_slice(&(channel_ascii.len() as i32).to_le_bytes());
+    key.extend_from_slice(channel_ascii.as_bytes());
+    let mut label = format!("{name}: ");
+    let remaining = MAX_LABEL_LENGTH.saturating_sub(label.len());
+    label.push_str(&ascii_truncated(channel, remaining));
+    let id = manager.allocate_with_key(type_id, &key, &label)?;
+    manager.set_counter_registration_id(id, registration_id)?;
+    AtomicCounter::new(manager.reader().values_buffer(), id)
+}

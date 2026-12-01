@@ -3,7 +3,7 @@
 //! liveness, and broadcasts responses (Req 7.2, 8.6, 9.3-9.6, 11.1-11.3).
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
 use aeron_agrona::{
     Agent, AgentResult, AtomicCounter, BroadcastTransmitter, EpochClock, NanoClock, RingBuffer,
@@ -26,13 +26,17 @@ use aeron_protocol::ChannelUri;
 
 use crate::config::{parse_bool, parse_duration_ns, parse_size, validate_mtu_length, DriverConfig};
 use crate::driver_cnc::{DriverCnc, DriverStartError};
+use crate::flow_control::UnicastFlowControl;
 use crate::ipc_publication::{
     IpcPublication, IpcPublicationParams, IpcPublicationState, IpcSubscriber, UntetheredEvent,
     UntetheredState,
 };
-use crate::stream_counters;
+use crate::network_publication::{NetworkPublication, PublicationShared, SenderPublication};
+use crate::sender::{Destinations, SendChannelEndpoint, Sender, SenderCommand, SenderCounters};
+use crate::stream_counters::{self, channel_status};
 use crate::system_counters;
 use crate::termination::{validator_from_config, TerminationValidator};
+use crate::udp_channel::{SocketDefaults, UdpChannel, UdpTransport};
 
 /// Channel status indicator id when none is allocated (IPC).
 pub const NO_ID_ALLOCATED: i32 = -1;
@@ -251,6 +255,15 @@ fn uri_i32(uri: &ChannelUri, key: &str) -> Result<Option<i32>, CommandFailure> {
         .transpose()
 }
 
+/// A send channel endpoint as tracked by the conductor (the socket is owned by the sender).
+#[derive(Debug)]
+struct SendEndpointEntry {
+    id: i64,
+    channel: UdpChannel,
+    ref_count: i32,
+    status: AtomicCounter<'static>,
+}
+
 /// The driver conductor agent.
 pub struct DriverConductor {
     config: DriverConfig,
@@ -260,6 +273,12 @@ pub struct DriverConductor {
     subscription_links: Vec<SubscriptionLink>,
     counter_links: Vec<CounterLink>,
     ipc_publications: Vec<IpcPublication>,
+    network_publications: Vec<NetworkPublication>,
+    send_endpoints: Vec<SendEndpointEntry>,
+    sender_proxy: mpsc::Sender<SenderCommand>,
+    /// Sender run inside the conductor duty cycle until taken by a threading mode.
+    sender: Option<Sender>,
+    next_endpoint_id: i64,
     next_session_id: i32,
     timer_check_deadline_ns: i64,
     nano_clock: Arc<dyn NanoClock + Send + Sync>,
@@ -307,6 +326,14 @@ impl DriverConductor {
         std::fs::create_dir_all(config.aeron_dir.join("images"))?;
         let termination_validator = validator_from_config(&config.termination_validator);
         let now_ns = nano_clock.nano_time();
+        let (sender_proxy, sender_commands) = mpsc::channel();
+        let sender = Sender::new(
+            sender_commands,
+            SenderCounters::new(cnc.system_counters()),
+            Arc::clone(&nano_clock),
+            config.send_to_status_poll_ratio,
+            cnc.file(),
+        );
         Ok(Self {
             client_proxy: ClientProxy { transmitter },
             clients: Vec::new(),
@@ -314,6 +341,11 @@ impl DriverConductor {
             subscription_links: Vec::new(),
             counter_links: Vec::new(),
             ipc_publications: Vec::new(),
+            network_publications: Vec::new(),
+            send_endpoints: Vec::new(),
+            sender_proxy,
+            sender: Some(sender),
+            next_endpoint_id: 1,
             next_session_id: initial_session_id(),
             timer_check_deadline_ns: now_ns + config.timer_interval_ns,
             nano_clock,
@@ -362,6 +394,24 @@ impl DriverConductor {
         self.ipc_publications
             .iter()
             .find(|p| p.registration_id() == registration_id)
+    }
+
+    /// Takes the sender agent out of the conductor so it can run on its own thread; without
+    /// this the conductor runs the sender inside its own duty cycle.
+    pub fn take_sender(&mut self) -> Option<Sender> {
+        self.sender.take()
+    }
+
+    /// Number of live network publications (for tests and diagnostics).
+    pub fn network_publication_count(&self) -> usize {
+        self.network_publications.len()
+    }
+
+    /// Network publication by registration id (for tests and diagnostics).
+    pub fn network_publication(&self, registration_id: i64) -> Option<&NetworkPublication> {
+        self.network_publications
+            .iter()
+            .find(|p| p.registration_id == registration_id)
     }
 
     /// Number of connected clients.
@@ -502,14 +552,23 @@ impl DriverConductor {
 
     fn publication_params(&self, uri: &ChannelUri) -> Result<PublicationParams, CommandFailure> {
         let c = &self.config;
+        let is_udp = uri.is_udp();
         let term_length = uri_param(uri, param::TERM_LENGTH, parse_size)?
             .map(|v| v as usize)
-            .unwrap_or(c.ipc_term_buffer_length);
+            .unwrap_or(if is_udp {
+                c.term_buffer_length
+            } else {
+                c.ipc_term_buffer_length
+            });
         check_term_length(term_length as i64)
             .map_err(|e| CommandFailure::generic(format!("{e}: channel={uri}")))?;
         let mtu_length = uri_param(uri, param::MTU_LENGTH, parse_size)?
             .map(|v| v as usize)
-            .unwrap_or(c.ipc_mtu_length);
+            .unwrap_or(if is_udp {
+                c.mtu_length
+            } else {
+                c.ipc_mtu_length
+            });
         validate_mtu_length(mtu_length)
             .map_err(|e| CommandFailure::invalid_channel(format!("{e}: channel={uri}")))?;
 
@@ -549,7 +608,13 @@ impl DriverConductor {
         };
         let publication_window_length = uri_param(uri, param::PUBLICATION_WINDOW, parse_size)?
             .map(|v| v as usize)
-            .unwrap_or_else(|| c.ipc_publication_window_length(term_length));
+            .unwrap_or_else(|| {
+                if is_udp {
+                    c.network_publication_term_window_length(term_length)
+                } else {
+                    c.ipc_publication_window_length(term_length)
+                }
+            });
         if publication_window_length > term_length {
             return Err(CommandFailure::invalid_channel(format!(
                 "{}={publication_window_length} cannot exceed term length {term_length}: channel={uri}",
@@ -615,7 +680,11 @@ impl DriverConductor {
                 p.session_id() == session_id
                     && p.stream_id() == stream_id
                     && p.state() == IpcPublicationState::Active
-            }) {
+            }) && !self
+                .network_publications
+                .iter()
+                .any(|p| p.session_id == session_id && p.stream_id == stream_id)
+            {
                 return session_id;
             }
         }
@@ -635,13 +704,18 @@ impl DriverConductor {
                 "Aeron spies are invalid as publications: channel={channel}"
             )));
         }
-        if uri.is_udp() {
-            return Err(CommandFailure::new(
-                ErrorCode::NotSupported,
-                format!("UDP publications are not supported yet: channel={channel}"),
-            ));
-        }
         let params = self.publication_params(&uri)?;
+        if uri.is_udp() {
+            return self.on_add_network_publication(
+                channel,
+                uri,
+                stream_id,
+                correlation_id,
+                client_id,
+                is_exclusive,
+                &params,
+            );
+        }
         self.get_or_add_client(client_id)?;
 
         // Reuse a shared (concurrent) publication on the same stream when one is active.
@@ -749,6 +823,447 @@ impl DriverConductor {
             }
             None => self.next_available_session_id(stream_id),
         };
+        let (log_buffers, log_file, start_position) = self.create_publication_log(
+            registration_id,
+            session_id,
+            stream_id,
+            is_exclusive,
+            params,
+        )?;
+        let (term_id, term_offset) = params
+            .position
+            .map(|(_, t, o)| (t, o))
+            .unwrap_or((log_buffers.metadata().initial_term_id(), 0));
+        let counters = self.cnc.counters();
+        let publisher_pos = stream_counters::allocate_publisher_position(
+            counters,
+            client_id,
+            registration_id,
+            session_id,
+            stream_id,
+            channel,
+            is_exclusive,
+        )
+        .map_err(|e| CommandFailure::generic(e.to_string()))?;
+        let publisher_limit = match stream_counters::allocate_publisher_limit(
+            counters,
+            client_id,
+            registration_id,
+            session_id,
+            stream_id,
+            channel,
+        ) {
+            Ok(limit) => limit,
+            Err(e) => {
+                let _ = counters.free(publisher_pos.id());
+                return Err(CommandFailure::generic(e.to_string()));
+            }
+        };
+        publisher_pos.set_ordered(start_position);
+        publisher_limit.set_ordered(start_position);
+
+        self.ipc_publications.push(IpcPublication::new(
+            registration_id,
+            channel.to_string(),
+            session_id,
+            stream_id,
+            is_exclusive,
+            term_id,
+            term_offset,
+            IpcPublicationParams {
+                term_window_length: params.publication_window_length as i64,
+                linger_timeout_ns: params.linger_timeout_ns,
+                untethered_window_limit_timeout_ns: params.untethered_window_limit_timeout_ns,
+                untethered_linger_timeout_ns: params.untethered_linger_timeout_ns,
+                untethered_resting_timeout_ns: params.untethered_resting_timeout_ns,
+            },
+            publisher_pos,
+            publisher_limit,
+            Arc::new(log_buffers),
+            log_file,
+        ));
+        Ok(self.ipc_publications.len() - 1)
+    }
+
+    fn get_or_create_send_endpoint(
+        &mut self,
+        channel: &UdpChannel,
+    ) -> Result<usize, CommandFailure> {
+        if let Some(index) = self
+            .send_endpoints
+            .iter()
+            .position(|e| e.channel.canonical_form() == channel.canonical_form())
+        {
+            return Ok(index);
+        }
+        let destinations = if channel.is_manual_control_mode() {
+            Destinations::Manual(Vec::new())
+        } else if channel.is_dynamic_control_mode() {
+            Destinations::Dynamic(Vec::new())
+        } else {
+            match channel.remote_data() {
+                Some(to) => Destinations::Single(to),
+                None => {
+                    return Err(CommandFailure::invalid_channel(format!(
+                        "publication channel requires an endpoint or MDC control mode: channel={}",
+                        channel.original()
+                    )))
+                }
+            }
+        };
+        let transport =
+            UdpTransport::open_send(channel, &SocketDefaults::from_config(&self.config)).map_err(
+                |e| {
+                    CommandFailure::new(
+                        ErrorCode::ChannelEndpointError,
+                        format!("{e}: channel={}", channel.original()),
+                    )
+                },
+            )?;
+        let id = self.next_endpoint_id;
+        self.next_endpoint_id += 1;
+        let status = stream_counters::allocate_channel_status(
+            self.cnc.counters(),
+            stream_counters::SEND_CHANNEL_STATUS_NAME,
+            aeron_protocol::counter_types::DRIVER_SEND_CHANNEL_STATUS_TYPE_ID,
+            id,
+            channel.original(),
+        )
+        .map_err(|e| CommandFailure::generic(e.to_string()))?;
+        status.set_ordered(channel_status::ACTIVE);
+        let _ = self.sender_proxy.send(SenderCommand::AddEndpoint(Box::new(
+            SendChannelEndpoint::new(id, transport, destinations),
+        )));
+        self.send_endpoints.push(SendEndpointEntry {
+            id,
+            channel: channel.clone(),
+            ref_count: 0,
+            status,
+        });
+        Ok(self.send_endpoints.len() - 1)
+    }
+
+    fn release_send_endpoint(&mut self, endpoint_id: i64) {
+        if let Some(index) = self.send_endpoints.iter().position(|e| e.id == endpoint_id) {
+            let entry = &mut self.send_endpoints[index];
+            entry.ref_count -= 1;
+            if entry.ref_count <= 0 {
+                let entry = self.send_endpoints.swap_remove(index);
+                entry.status.set_ordered(channel_status::CLOSING);
+                let _ = self
+                    .sender_proxy
+                    .send(SenderCommand::RemoveEndpoint(entry.id));
+                let _ = self.cnc.counters().free(entry.status.id());
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_add_network_publication(
+        &mut self,
+        channel: &str,
+        uri: ChannelUri,
+        stream_id: i32,
+        correlation_id: i64,
+        client_id: i64,
+        is_exclusive: bool,
+        params: &PublicationParams,
+    ) -> CommandOutcome {
+        let udp_channel = UdpChannel::from_uri(uri, channel)
+            .map_err(|e| CommandFailure::invalid_channel(format!("{e}: channel={channel}")))?;
+        self.get_or_add_client(client_id)?;
+        let endpoint_index = self.get_or_create_send_endpoint(&udp_channel)?;
+        let endpoint_id = self.send_endpoints[endpoint_index].id;
+        let status_id = self.send_endpoints[endpoint_index].status.id();
+
+        let existing = if is_exclusive {
+            None
+        } else {
+            self.network_publications.iter().position(|p| {
+                p.endpoint_id == endpoint_id
+                    && p.stream_id == stream_id
+                    && !p.is_exclusive
+                    && p.state() == crate::network_publication::NetworkPublicationState::Active
+            })
+        };
+        let index = match existing {
+            Some(index) => {
+                let p = &self.network_publications[index];
+                if udp_channel.uri().contains_key(param::MTU_LENGTH)
+                    && params.mtu_length != p.mtu_length
+                {
+                    return Err(CommandFailure::generic(format!(
+                        "existing publication has different '{}': existing={} requested={}: channel={channel}",
+                        param::MTU_LENGTH, p.mtu_length, params.mtu_length
+                    )));
+                }
+                if udp_channel.uri().contains_key(param::TERM_LENGTH)
+                    && params.term_length != p.term_length
+                {
+                    return Err(CommandFailure::generic(format!(
+                        "existing publication has different '{}': existing={} requested={}: channel={channel}",
+                        param::TERM_LENGTH, p.term_length, params.term_length
+                    )));
+                }
+                if let Some(session_id) = params.session_id {
+                    if session_id != p.session_id {
+                        return Err(CommandFailure::generic(format!(
+                            "existing publication has different '{}': existing={} requested={session_id}: channel={channel}",
+                            param::SESSION_ID, p.session_id
+                        )));
+                    }
+                }
+                index
+            }
+            None => {
+                let result = self.new_network_publication(
+                    channel,
+                    &udp_channel,
+                    endpoint_id,
+                    stream_id,
+                    correlation_id,
+                    client_id,
+                    is_exclusive,
+                    params,
+                );
+                match result {
+                    Ok(index) => {
+                        self.send_endpoints[endpoint_index].ref_count += 1;
+                        index
+                    }
+                    Err(e) => {
+                        if self.send_endpoints[endpoint_index].ref_count == 0 {
+                            self.send_endpoints[endpoint_index].ref_count = 1;
+                            self.release_send_endpoint(endpoint_id);
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+        };
+
+        let publication = &mut self.network_publications[index];
+        publication.inc_ref();
+        self.publication_links.push(PublicationLink {
+            registration_id: correlation_id,
+            client_id,
+            publication_registration_id: publication.registration_id,
+        });
+        let ready = PublicationBuffersReady {
+            correlation_id,
+            registration_id: publication.registration_id,
+            session_id: publication.session_id,
+            stream_id,
+            publication_limit_counter_id: publication.publisher_limit.id(),
+            channel_status_indicator_id: status_id,
+            log_file_name: &publication.log_file().to_string_lossy(),
+        };
+        self.client_proxy.send(
+            if is_exclusive {
+                event::ON_EXCLUSIVE_PUBLICATION_READY
+            } else {
+                event::ON_PUBLICATION_READY
+            },
+            &ready,
+        );
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_network_publication(
+        &mut self,
+        channel: &str,
+        udp_channel: &UdpChannel,
+        endpoint_id: i64,
+        stream_id: i32,
+        registration_id: i64,
+        client_id: i64,
+        is_exclusive: bool,
+        params: &PublicationParams,
+    ) -> Result<usize, CommandFailure> {
+        let session_id = match params.session_id {
+            Some(session_id) => {
+                if self.network_publications.iter().any(|p| {
+                    p.endpoint_id == endpoint_id
+                        && p.session_id == session_id
+                        && p.stream_id == stream_id
+                }) {
+                    return Err(CommandFailure::generic(format!(
+                        "existing publication has clashing sessionId={session_id} for streamId={stream_id}: channel={channel}"
+                    )));
+                }
+                session_id
+            }
+            None => self.next_available_session_id(stream_id),
+        };
+        let (log_buffers, log_file, start_position) = self.create_publication_log(
+            registration_id,
+            session_id,
+            stream_id,
+            is_exclusive,
+            params,
+        )?;
+        let counters = self.cnc.counters();
+        let mut allocated: Vec<AtomicCounter<'static>> = Vec::with_capacity(4);
+        let mut allocate = |result: Result<AtomicCounter<'static>, aeron_agrona::CountersError>,
+                            counters: &mut aeron_agrona::CountersManager<
+            'static,
+            aeron_agrona::SystemEpochClock,
+        >|
+         -> Result<AtomicCounter<'static>, CommandFailure> {
+            match result {
+                Ok(c) => {
+                    allocated.push(c);
+                    Ok(c)
+                }
+                Err(e) => {
+                    for c in &allocated {
+                        let _ = counters.free(c.id());
+                    }
+                    Err(CommandFailure::generic(e.to_string()))
+                }
+            }
+        };
+        let r = stream_counters::allocate_publisher_position(
+            counters,
+            client_id,
+            registration_id,
+            session_id,
+            stream_id,
+            channel,
+            is_exclusive,
+        );
+        let publisher_pos = allocate(r, counters)?;
+        let r = stream_counters::allocate_publisher_limit(
+            counters,
+            client_id,
+            registration_id,
+            session_id,
+            stream_id,
+            channel,
+        );
+        let publisher_limit = allocate(r, counters)?;
+        let r = stream_counters::allocate_named_stream_counter(
+            counters,
+            stream_counters::SENDER_POSITION_NAME,
+            aeron_protocol::counter_types::DRIVER_SENDER_POSITION_TYPE_ID,
+            client_id,
+            registration_id,
+            session_id,
+            stream_id,
+            channel,
+        );
+        let sender_position = allocate(r, counters)?;
+        let r = stream_counters::allocate_named_stream_counter(
+            counters,
+            stream_counters::SENDER_LIMIT_NAME,
+            aeron_protocol::counter_types::DRIVER_SENDER_LIMIT_TYPE_ID,
+            client_id,
+            registration_id,
+            session_id,
+            stream_id,
+            channel,
+        );
+        let sender_limit = allocate(r, counters)?;
+        for c in [
+            &publisher_pos,
+            &publisher_limit,
+            &sender_position,
+            &sender_limit,
+        ] {
+            c.set_ordered(start_position);
+        }
+
+        let log_buffers = Arc::new(log_buffers);
+        let shared = Arc::new(PublicationShared::default());
+        let now_ns = self.nano_clock.nano_time();
+        let flow_control = Box::new(UnicastFlowControl);
+        let ttl = udp_channel.ttl().map(|t| t as i32).unwrap_or(0);
+        let _ = self
+            .sender_proxy
+            .send(SenderCommand::AddPublication(Box::new(
+                SenderPublication::new(
+                    registration_id,
+                    endpoint_id,
+                    session_id,
+                    stream_id,
+                    ttl,
+                    sender_position,
+                    sender_limit,
+                    flow_control,
+                    Arc::clone(&shared),
+                    Arc::clone(&log_buffers),
+                    now_ns,
+                ),
+            )));
+        self.network_publications.push(NetworkPublication::new(
+            registration_id,
+            channel.to_string(),
+            udp_channel.canonical_form().to_string(),
+            endpoint_id,
+            session_id,
+            stream_id,
+            is_exclusive,
+            params.publication_window_length as i64,
+            params.linger_timeout_ns,
+            self.config.publication_connection_timeout_ns,
+            publisher_pos,
+            publisher_limit,
+            sender_position,
+            sender_limit,
+            shared,
+            log_buffers,
+            log_file,
+        ));
+        Ok(self.network_publications.len() - 1)
+    }
+
+    fn check_network_publications(&mut self, now_ns: i64) {
+        let mut index = 0;
+        while index < self.network_publications.len() {
+            if self.network_publications[index].on_time_event(now_ns) {
+                let registration_id = self.network_publications[index].registration_id;
+                let _ = self
+                    .sender_proxy
+                    .send(SenderCommand::RemovePublication(registration_id));
+            }
+            if self.network_publications[index].is_releasable() {
+                let publication = self.network_publications.swap_remove(index);
+                let counters = self.cnc.counters();
+                for c in [
+                    &publication.publisher_pos,
+                    &publication.publisher_limit,
+                    &publication.sender_position,
+                    &publication.sender_limit,
+                ] {
+                    let _ = counters.free(c.id());
+                }
+                let log_file = publication.log_file().clone();
+                let endpoint_id = publication.endpoint_id;
+                drop(publication);
+                if std::fs::remove_file(&log_file).is_err() {
+                    self.cnc
+                        .system_counters()
+                        .get(system_counters::FREE_FAILS)
+                        .increment();
+                }
+                self.release_send_endpoint(endpoint_id);
+                continue;
+            }
+            index += 1;
+        }
+    }
+
+    /// Creates and initialises a publication log buffer (`newPublicationLog` +
+    /// `initialiseLogBufferPosition`). Returns the log, its file and the start position.
+    fn create_publication_log(
+        &mut self,
+        registration_id: i64,
+        session_id: i32,
+        stream_id: i32,
+        is_exclusive: bool,
+        params: &PublicationParams,
+    ) -> Result<(LogBuffers, PathBuf, i64), CommandFailure> {
         let (initial_term_id, term_id, term_offset) = params.position.unwrap_or_else(|| {
             let id = initial_session_id();
             (id, id, 0)
@@ -825,55 +1340,7 @@ impl DriverConductor {
             position_bits_to_shift(params.term_length as i32),
             initial_term_id,
         );
-        let counters = self.cnc.counters();
-        let publisher_pos = stream_counters::allocate_publisher_position(
-            counters,
-            client_id,
-            registration_id,
-            session_id,
-            stream_id,
-            channel,
-            is_exclusive,
-        )
-        .map_err(|e| CommandFailure::generic(e.to_string()))?;
-        let publisher_limit = match stream_counters::allocate_publisher_limit(
-            counters,
-            client_id,
-            registration_id,
-            session_id,
-            stream_id,
-            channel,
-        ) {
-            Ok(limit) => limit,
-            Err(e) => {
-                let _ = counters.free(publisher_pos.id());
-                return Err(CommandFailure::generic(e.to_string()));
-            }
-        };
-        publisher_pos.set_ordered(start_position);
-        publisher_limit.set_ordered(start_position);
-
-        self.ipc_publications.push(IpcPublication::new(
-            registration_id,
-            channel.to_string(),
-            session_id,
-            stream_id,
-            is_exclusive,
-            term_id,
-            term_offset,
-            IpcPublicationParams {
-                term_window_length: params.publication_window_length as i64,
-                linger_timeout_ns: params.linger_timeout_ns,
-                untethered_window_limit_timeout_ns: params.untethered_window_limit_timeout_ns,
-                untethered_linger_timeout_ns: params.untethered_linger_timeout_ns,
-                untethered_resting_timeout_ns: params.untethered_resting_timeout_ns,
-            },
-            publisher_pos,
-            publisher_limit,
-            Arc::new(log_buffers),
-            log_file,
-        ));
-        Ok(self.ipc_publications.len() - 1)
+        Ok((log_buffers, log_file, start_position))
     }
 
     /// Links a subscription to a publication: allocates the subscriber position at the join
@@ -952,6 +1419,15 @@ impl DriverConductor {
             .ipc_publications
             .iter_mut()
             .find(|p| p.registration_id() == link.publication_registration_id)
+        {
+            if revoke {
+                publication.revoke();
+            }
+            publication.dec_ref();
+        } else if let Some(publication) = self
+            .network_publications
+            .iter_mut()
+            .find(|p| p.registration_id == link.publication_registration_id)
         {
             if revoke {
                 publication.revoke();
@@ -1127,6 +1603,7 @@ impl DriverConductor {
         self.cnc.heartbeat(now_ms);
         self.check_clients(now_ms);
         self.check_ipc_publications(now_ns);
+        self.check_network_publications(now_ns);
         1
     }
 
@@ -1165,6 +1642,12 @@ impl DriverConductor {
                     .ipc_publications
                     .iter_mut()
                     .find(|p| p.registration_id() == link.publication_registration_id)
+                {
+                    p.dec_ref();
+                } else if let Some(p) = self
+                    .network_publications
+                    .iter_mut()
+                    .find(|p| p.registration_id == link.publication_registration_id)
                 {
                     p.dec_ref();
                 }
@@ -1287,10 +1770,17 @@ impl DriverConductor {
     }
 
     fn track_stream_positions(&mut self) -> usize {
-        self.ipc_publications
+        let ipc: usize = self
+            .ipc_publications
             .iter_mut()
             .map(|p| p.update_publisher_position_and_limit() as usize)
-            .sum()
+            .sum();
+        let network: usize = self
+            .network_publications
+            .iter_mut()
+            .map(|p| p.update_publisher_position_and_limit())
+            .sum();
+        ipc + network
     }
 
     /// One duty cycle: commands, timers and stream positions.
@@ -1298,6 +1788,9 @@ impl DriverConductor {
         let mut work = self.process_commands();
         work += self.process_timers(now_ns);
         work += self.track_stream_positions();
+        if let Some(sender) = self.sender.as_mut() {
+            work += sender.do_work_at(now_ns);
+        }
         work
     }
 }

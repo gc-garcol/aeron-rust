@@ -206,7 +206,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Socket setup via `std::net` + `socket2`, `so-sndbuf`/`so-rcvbuf`, multicast join on configured interface with `ttl`
     - _Requirements: 10.3_
 
-  - [ ] 9.2 Implement `NetworkPublication` and `Sender`
+  - [x] 9.2 Implement `NetworkPublication` and `Sender`
     - Send SETUP until first SM, send data within the sender limit, handle SM and RTTM, dynamic MDC sending to receivers registered via SMs on the control endpoint
     - _Requirements: 10.1, 10.4, 13.5_
 

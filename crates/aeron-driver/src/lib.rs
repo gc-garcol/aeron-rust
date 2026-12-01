@@ -3,11 +3,15 @@
 pub mod conductor;
 pub mod config;
 pub mod driver_cnc;
+pub mod flow_control;
 pub mod ipc_publication;
+pub mod network_publication;
+pub mod sender;
 pub mod stream_counters;
 pub mod system_counters;
 pub mod termination;
 pub mod udp_channel;
+pub mod wire;
 
 pub use conductor::{CommandFailure, DriverConductor, TerminationHook};
 pub use config::{ConfigError, DriverConfig, IdleStrategyConfig, Properties, ThreadingMode};
