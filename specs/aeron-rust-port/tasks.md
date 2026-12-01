@@ -124,7 +124,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Command flyweights (add/remove publication, subscription, counter, destination, client keepalive, client close, terminate driver) and response flyweights (on error, available image, publication ready, operation success, unavailable image, exclusive publication ready, subscription ready, counter ready, unavailable counter, client timeout) with upstream type ids and layouts
     - _Requirements: 8.1, 8.2, 8.3_
 
-- [ ] 4. Checkpoint - Ensure all tests pass
+- [x] 4. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 5. Implement log buffer read/write paths in `aeron-client`
