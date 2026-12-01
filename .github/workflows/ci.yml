@@ -38,3 +38,46 @@ jobs:
 
       - name: Test
         run: cargo test --workspace
+
+  # Phase 1 interop suite against upstream Aeron (Req 28.2, 28.4, 28.5): runs on main only,
+  # fails the build on any interop failure and always uploads Rust and upstream logs.
+  interop-phase1:
+    name: interop-phase1
+    if: github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install C build dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake uuid-dev libbsd-dev
+      - name: Enable multicast on loopback
+        run: |
+          sudo ip link set lo multicast on
+          sudo ip route add 239.0.0.0/8 dev lo || true
+      - name: Cache upstream Aeron
+        uses: actions/cache@v4
+        with:
+          path: target/upstream
+          key: upstream-${{ runner.os }}-${{ hashFiles('reference-version.toml') }}
+      - name: Phase 1 interop suite
+        run: |
+          set -o pipefail
+          mkdir -p target/interop-logs
+          cargo test -p aeron-interop --test harness --test phase1 -- --ignored --test-threads=1 2>&1 \
+            | tee target/interop-logs/rust-interop.log
+      - name: Upload interop logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: interop-phase1-logs
+          path: |
+            target/interop-logs/
+            target/upstream/c-build.log
+          if-no-files-found: warn

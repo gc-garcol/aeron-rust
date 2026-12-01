@@ -246,7 +246,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Loss, reordering and duplication injection via a test transport; verify ordered complete delivery
     - _Requirements: 13.6, 28.3_
 
-- [ ] 10. Implement Phase 1 interop suite and benchmarks
+- [x] 10. Implement Phase 1 interop suite and benchmarks
   - [x] 10.1 Implement the interop harness
     - Download upstream Aeron 1.53.0 (Java jars and C driver build), launch/stop upstream processes, collect logs
     - _Requirements: 28.2_
@@ -259,7 +259,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - `EmbeddedPingPong` and `EmbeddedThroughput` equivalents under `cargo bench`; comparison against committed C baseline (p99 <= 120%, throughput >= 80%); allocation-counting test for steady-state `offer`/`poll`
     - _Requirements: 27.1, 27.2, 27.3, 27.4_
 
-  - [ ] 10.4 Add Phase 1 interop job to CI
+  - [x] 10.4 Add Phase 1 interop job to CI
     - Run on `main`; fail the build on interop failure and upload Rust and upstream process logs as artifacts
     - _Requirements: 28.4, 28.5_
 
