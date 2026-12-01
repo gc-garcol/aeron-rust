@@ -142,7 +142,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Generate messages larger than max payload to force fragmentation and term rotation
     - **Validates: Requirements 7.6**
 
-  - [ ]* 5.4 Write property test for fragment/reassemble round-trip
+  - [x]* 5.4 Write property test for fragment/reassemble round-trip
     - **Property 12: Fragment/reassemble round-trip**
     - **Validates: Requirements 15.8**
 
