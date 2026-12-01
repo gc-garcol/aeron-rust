@@ -214,7 +214,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Unicast, max multicast, min multicast (with group min size) and tagged, selected via `fc`; receiver timeout exclusion
     - _Requirements: 12.1, 12.2, 12.3, 12.4_
 
-  - [ ]* 9.4 Write property test for unicast flow control
+  - [x]* 9.4 Write property test for unicast flow control
     - **Property 11: Unicast sender limit is monotonic**
     - **Validates: Requirements 12.6**
 
