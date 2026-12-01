@@ -185,7 +185,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - No heap allocation on the steady-state `offer` path
     - _Requirements: 14.1, 14.2, 14.3, 14.4, 14.5, 14.6, 14.7, 14.8, 14.10, 27.4_
 
-  - [ ] 7.3 Implement `Subscription` handle
+  - [x] 7.3 Implement `Subscription` handle
     - Poll methods over all images, image list management, no heap allocation on the steady-state `poll` path
     - _Requirements: 15.1, 15.5, 27.4_
 

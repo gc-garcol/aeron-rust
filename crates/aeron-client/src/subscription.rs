@@ -1,13 +1,14 @@
 //! Client-side subscription state and images.
 
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aeron_agrona::AtomicCounter;
 use aeron_protocol::cnc::CncFile;
 use aeron_protocol::logbuffer::LogBuffers;
 
+use crate::header::{ControlledPollAction, Header};
 use crate::image::Image;
 
 /// An image owned by the client: the reader plus the mappings it reads from.
@@ -138,6 +139,7 @@ impl SubscriptionState {
 pub struct Subscription {
     conductor: crate::aeron::SharedConductor,
     state: Arc<SubscriptionState>,
+    round_robin_index: AtomicUsize,
 }
 
 impl std::fmt::Debug for Subscription {
@@ -154,7 +156,87 @@ impl Subscription {
         conductor: crate::aeron::SharedConductor,
         state: Arc<SubscriptionState>,
     ) -> Self {
-        Self { conductor, state }
+        Self {
+            conductor,
+            state,
+            round_robin_index: AtomicUsize::new(0),
+        }
+    }
+
+    /// Visits images starting at a rotating index (fairness across publishers, as upstream),
+    /// stopping once `limit` units of work are done.
+    #[inline]
+    fn for_each_image(
+        &self,
+        limit: usize,
+        mut f: impl FnMut(&ClientImage, usize) -> usize,
+    ) -> usize {
+        let images = self.state.images();
+        let length = images.len();
+        if length == 0 {
+            return 0;
+        }
+        let mut start = self.round_robin_index.fetch_add(1, Ordering::Relaxed) + 1;
+        if start >= length {
+            start = 0;
+            self.round_robin_index.store(0, Ordering::Relaxed);
+        }
+        let mut work = 0;
+        for i in (start..length).chain(0..start) {
+            if work >= limit {
+                break;
+            }
+            work += f(&images[i], limit - work);
+        }
+        work
+    }
+
+    /// Polls up to `fragment_limit` fragments across all images (Req 15.1). Payloads are
+    /// zero-copy slices into the term buffers; no heap allocation on the steady-state path.
+    #[inline]
+    pub fn poll<F>(&self, mut handler: F, fragment_limit: usize) -> usize
+    where
+        F: FnMut(&[u8], &Header<'_>),
+    {
+        self.for_each_image(fragment_limit, |image, remaining| {
+            image.poll(&mut handler, remaining)
+        })
+    }
+
+    /// Controlled poll across all images (Req 15.3).
+    #[inline]
+    pub fn controlled_poll<F>(&self, mut handler: F, fragment_limit: usize) -> usize
+    where
+        F: FnMut(&[u8], &Header<'_>) -> ControlledPollAction,
+    {
+        self.for_each_image(fragment_limit, |image, remaining| {
+            image.controlled_poll(&mut handler, remaining)
+        })
+    }
+
+    /// Block poll across all images: `handler(block, session_id, term_id)`, up to
+    /// `block_length_limit` bytes per image. Returns total bytes consumed (Req 15.4).
+    pub fn block_poll<F>(&self, mut handler: F, block_length_limit: usize) -> usize
+    where
+        F: FnMut(&[u8], i32, i32),
+    {
+        self.state
+            .images()
+            .iter()
+            .map(|image| image.block_poll(&mut handler, block_length_limit))
+            .sum()
+    }
+
+    /// Raw block poll across all images: `handler(file_offset, block, session_id, term_id)`.
+    pub fn raw_poll<F>(&self, mut handler: F, block_length_limit: usize) -> usize
+    where
+        F: FnMut(u64, &[u8], i32, i32),
+    {
+        self.state
+            .images()
+            .iter()
+            .map(|image| image.raw_poll(&mut handler, block_length_limit))
+            .sum()
     }
 
     /// Registration id.

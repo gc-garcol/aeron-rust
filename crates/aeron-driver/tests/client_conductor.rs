@@ -206,3 +206,66 @@ fn offer_try_claim_and_padding_reach_the_image() {
     driver.close();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn subscription_polls_all_images() {
+    use aeron_client::ControlledPollAction;
+    let (mut driver, dir) = start_driver("client-sub-poll");
+    let aeron = Aeron::connect(ctx(&dir)).unwrap();
+    let subscription = aeron.add_subscription("aeron:ipc", 12).unwrap();
+    let mut a = aeron.add_exclusive_publication("aeron:ipc", 12).unwrap();
+    let mut b = aeron.add_exclusive_publication("aeron:ipc", 12).unwrap();
+    wait_for(|| {
+        subscription.image_count() == 2 && a.position_limit() > 0 && b.position_limit() > 0
+    });
+    for i in 0..5u8 {
+        assert!(a.offer(&[b'a', i]).unwrap().is_success());
+        assert!(b.offer(&[b'b', i]).unwrap().is_success());
+    }
+
+    // Fragment limit is shared across images.
+    let mut got = Vec::new();
+    assert_eq!(subscription.poll(|m, _| got.push(m.to_vec()), 3), 3);
+    // Controlled poll: abort at the first message from `b` that is still unread.
+    let n = subscription.controlled_poll(
+        |m, _| {
+            if m[0] == b'b' {
+                ControlledPollAction::Abort
+            } else {
+                got.push(m.to_vec());
+                ControlledPollAction::Continue
+            }
+        },
+        100,
+    );
+    assert!(n <= 5);
+    while subscription.poll(|m, _| got.push(m.to_vec()), 100) > 0 {}
+    let mut sorted = got.clone();
+    sorted.sort();
+    let mut expected: Vec<Vec<u8>> = (0..5u8)
+        .flat_map(|i| [vec![b'a', i], vec![b'b', i]])
+        .collect();
+    expected.sort();
+    assert_eq!(sorted, expected);
+    // Per-publisher order is preserved.
+    let order = |p: u8| {
+        got.iter()
+            .filter(|m| m[0] == p)
+            .map(|m| m[1])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(b'a'), (0..5).collect::<Vec<_>>());
+    assert_eq!(order(b'b'), (0..5).collect::<Vec<_>>());
+
+    // Block poll consumes whole frames.
+    assert!(a.offer(b"blk").unwrap().is_success());
+    let mut blocks = 0;
+    assert_eq!(
+        subscription.block_poll(|blk, _, _| blocks += blk.len(), 4096),
+        64
+    );
+    assert_eq!(blocks, 64);
+    drop((a, b, subscription, aeron));
+    driver.close();
+    let _ = std::fs::remove_dir_all(dir);
+}
