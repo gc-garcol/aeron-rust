@@ -28,7 +28,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - **Property 1: Atomic buffer put/get round-trip**
     - **Validates: Requirements 2.2, 2.5**
 
-  - [ ]* 2.3 Write unit tests for `AtomicBuffer` error conditions
+  - [x]* 2.3 Write unit tests for `AtomicBuffer` error conditions
     - Out-of-bounds access and misaligned atomic access
     - _Requirements: 2.3, 2.4_
 
