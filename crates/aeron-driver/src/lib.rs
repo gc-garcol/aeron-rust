@@ -7,6 +7,7 @@ pub mod ipc_publication;
 pub mod stream_counters;
 pub mod system_counters;
 pub mod termination;
+pub mod udp_channel;
 
 pub use conductor::{CommandFailure, DriverConductor, TerminationHook};
 pub use config::{ConfigError, DriverConfig, IdleStrategyConfig, Properties, ThreadingMode};

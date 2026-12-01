@@ -37,6 +37,8 @@ aeron-cluster-client = { path = "crates/aeron-cluster-client" }
 thiserror = "=2.0.12"
 proptest = "=1.5.0"
 memmap2 = "=0.9.5"
+socket2 = { version = "=0.6.5", features = ["all"] }
+libc = "=0.2.191"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

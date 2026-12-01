@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 aeron-agrona.workspace = true
 aeron-protocol.workspace = true
+socket2.workspace = true
+libc.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
