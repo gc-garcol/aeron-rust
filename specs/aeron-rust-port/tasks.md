@@ -247,7 +247,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - _Requirements: 13.6, 28.3_
 
 - [ ] 10. Implement Phase 1 interop suite and benchmarks
-  - [ ] 10.1 Implement the interop harness
+  - [x] 10.1 Implement the interop harness
     - Download upstream Aeron 1.53.0 (Java jars and C driver build), launch/stop upstream processes, collect logs
     - _Requirements: 28.2_
 
