@@ -269,7 +269,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
 ### Phase 2: Archive
 
 - [ ] 12. Implement SBE codecs in `aeron-sbe`
-  - [ ] 12.1 Implement `build.rs` SBE code generator
+  - [x] 12.1 Implement `build.rs` SBE code generator
     - Vendor `aeron-archive-codecs.xml`, `aeron-cluster-codecs.xml`, `aeron-cluster-mark-codecs.xml` from 1.53.0; generate message header, fixed and var-length fields in schema order and endianness
     - Schema id validation (`SbeError::SchemaMismatch`) and forward-compatible decoding via block length
     - _Requirements: 16.1, 16.2, 16.3, 16.4_

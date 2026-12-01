@@ -10,6 +10,9 @@ publish.workspace = true
 [dependencies]
 thiserror.workspace = true
 
+[build-dependencies]
+roxmltree.workspace = true
+
 [dev-dependencies]
 proptest.workspace = true
 

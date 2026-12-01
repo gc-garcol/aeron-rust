@@ -40,6 +40,7 @@ memmap2 = "=0.9.5"
 socket2 = { version = "=0.6.5", features = ["all"] }
 libc = "=0.2.191"
 arc-swap = "=1.9.5"
+roxmltree = "=0.21.2"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
