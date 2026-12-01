@@ -160,7 +160,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Allocate system counters with upstream type ids and labels; wire `DistinctErrorLog` for agent errors
     - _Requirements: 4.5, 4.6, 8.1, 8.7_
 
-  - [ ] 6.3 Implement `DriverConductor` command processing and IPC publications
+  - [x] 6.3 Implement `DriverConductor` command processing and IPC publications
     - Drain the to-driver ring; add/remove publication (create or reuse Network/IPC publication), add/remove subscription, add/remove counter; send responses on the broadcast buffer
     - Create IPC log buffers, compute publisher limit from slowest subscriber plus term window, untethered subscription handling for `tether=false`
     - Validate URIs and parameters (including term length) and send on error with code and message; linger timeout on zero reference count; client liveness timeout releasing resources and sending on client timeout

@@ -1,9 +1,14 @@
 //! Aeron Media Driver: driver conductor, sender, receiver, flow, congestion and loss control.
 
+pub mod conductor;
 pub mod config;
 pub mod driver_cnc;
+pub mod ipc_publication;
+pub mod stream_counters;
 pub mod system_counters;
 
+pub use conductor::{CommandFailure, DriverConductor, TerminationValidator};
 pub use config::{ConfigError, DriverConfig, IdleStrategyConfig, Properties, ThreadingMode};
 pub use driver_cnc::{is_driver_active, DriverCnc, DriverStartError};
+pub use ipc_publication::{IpcPublication, IpcPublicationState};
 pub use system_counters::{SystemCounterDescriptor, SystemCounters};

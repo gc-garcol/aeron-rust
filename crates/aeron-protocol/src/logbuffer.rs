@@ -828,6 +828,18 @@ impl LogBuffers {
     pub fn view(&self) -> LogBufferView<'_> {
         LogBufferView::new(self.mapped.buffer(), self.term_length).expect("validated log buffer")
     }
+
+    /// View not tied to the borrow of `self`, for long-lived state that also owns the log.
+    ///
+    /// # Safety
+    ///
+    /// The caller must keep this `LogBuffers` alive (e.g. via an `Arc` stored next to the
+    /// view) for as long as the returned view or anything derived from it is used.
+    pub unsafe fn detached_view(&self) -> LogBufferView<'static> {
+        // SAFETY: forwarded to the caller per this function's contract.
+        let buffer = unsafe { self.mapped.detached_buffer() };
+        LogBufferView::new(buffer, self.term_length).expect("validated log buffer")
+    }
 }
 
 #[cfg(test)]

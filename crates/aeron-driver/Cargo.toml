@@ -13,6 +13,7 @@ aeron-protocol.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+aeron-client.workspace = true
 proptest.workspace = true
 
 [lints]
