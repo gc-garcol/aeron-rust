@@ -251,7 +251,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Download upstream Aeron 1.53.0 (Java jars and C driver build), launch/stop upstream processes, collect logs
     - _Requirements: 28.2_
 
-  - [ ] 10.2 Implement Phase 1 interop scenarios
+  - [x] 10.2 Implement Phase 1 interop scenarios
     - Rust Client with Java/C driver over IPC and UDP unicast; Rust driver vs Java/C driver with 1,000,000 messages over unicast and multicast; `AeronStat` reading a Rust CnC file; 5% packet loss delivery; capture frame fixtures from upstream
     - _Requirements: 4.7, 5.9, 8.8, 10.7, 13.6_
 
