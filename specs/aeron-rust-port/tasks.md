@@ -76,7 +76,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - _Requirements: 9.1_
 
 - [ ] 3. Implement the wire protocol in `aeron-protocol`
-  - [ ] 3.1 Implement `FrameCodec`
+  - [x] 3.1 Implement `FrameCodec`
     - Encode/decode DATA, PAD, SETUP, SM, NAK, RTTM, ERR, RSP_SETUP and RES headers with upstream byte layout, frame type, version and flags; little-endian fields; FRAME_ALIGNMENT = 32
     - Return `FrameError::Malformed`, `FrameError::UnsupportedVersion` and `FrameError::UnknownType` as appropriate
     - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5_
