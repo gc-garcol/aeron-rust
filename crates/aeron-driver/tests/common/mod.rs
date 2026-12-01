@@ -164,7 +164,10 @@ impl Harness {
         let clock = Arc::new(CachedClock::new());
         let epoch = Arc::new(CachedClock::new());
         clock.update(1_000_000_000);
-        epoch.update(1_700_000_000_000);
+        // Start at wall-clock time so heartbeats look current to real-time liveness checks.
+        epoch.update(aeron_agrona::EpochClock::time(
+            &aeron_agrona::SystemEpochClock,
+        ));
         let conductor = DriverConductor::with_clocks(config, clock.clone(), epoch.clone()).unwrap();
         let view = conductor.cnc().view();
         let to_driver = ManyToOneRingBuffer::new(view.to_driver_buffer().unwrap()).unwrap();

@@ -150,7 +150,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - ABORT keeps position, BREAK/COMMIT/CONTINUE semantics, orphan middle fragment discarded
     - _Requirements: 15.3, 15.4, 15.7_
 
-- [ ] 6. Implement Media Driver core in `aeron-driver`
+- [x] 6. Implement Media Driver core in `aeron-driver`
   - [x] 6.1 Implement driver configuration and context
     - Read upstream-named keys from environment variables and system-property-style config (`aeron.dir`, `aeron.threading.mode`, `aeron.term.buffer.length`, `aeron.mtu.length`, timeouts, etc.)
     - _Requirements: 9.1, 9.2_
@@ -170,7 +170,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Terminate driver command with configurable termination validator
     - _Requirements: 9.7_
 
-  - [ ]* 6.5 Write unit tests for `DriverConductor`
+  - [x]* 6.5 Write unit tests for `DriverConductor`
     - Invalid URI and conflicting parameter errors, invalid term length, linger behavior, client timeout, active driver detection
     - _Requirements: 7.2, 8.6, 8.7, 9.5, 9.6_
 
