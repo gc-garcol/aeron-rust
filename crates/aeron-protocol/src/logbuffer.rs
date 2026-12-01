@@ -586,6 +586,142 @@ impl<'a> LogMetadata<'a> {
     }
 }
 
+/// Max message length for any term length (`FrameDescriptor.MAX_MESSAGE_LENGTH`, 16 MiB).
+pub const MAX_MESSAGE_LENGTH: usize = 16 * 1024 * 1024;
+
+/// Max message length for a term (`FrameDescriptor.computeMaxMessageLength`).
+#[inline]
+pub fn compute_max_message_length(term_length: usize) -> usize {
+    (term_length >> 3).min(MAX_MESSAGE_LENGTH)
+}
+
+/// Total framed length of a message of `length` bytes split into `max_payload_size`
+/// fragments (`LogBufferDescriptor.computeFragmentedFrameLength`).
+#[inline]
+pub fn compute_fragmented_frame_length(length: usize, max_payload_size: usize) -> usize {
+    let num_max_payloads = length / max_payload_size;
+    let remaining_payload = length % max_payload_size;
+    let last_frame_length = if remaining_payload > 0 {
+        aeron_agrona::align(
+            remaining_payload + data::HEADER_LENGTH,
+            crate::frame::FRAME_ALIGNMENT,
+        )
+    } else {
+        0
+    };
+    num_max_payloads * (max_payload_size + data::HEADER_LENGTH) + last_frame_length
+}
+
+/// Frame accessors on a term buffer (`FrameDescriptor` static helpers).
+pub mod frame_descriptor {
+    use aeron_agrona::AtomicBuffer;
+
+    use crate::frame::{frame_type, FLAGS_FIELD_OFFSET, TYPE_FIELD_OFFSET};
+
+    /// Volatile (acquire) read of the frame length at `term_offset`.
+    #[inline]
+    pub fn frame_length_volatile(term: &AtomicBuffer<'_>, term_offset: usize) -> i32 {
+        term.get_i32_volatile(term_offset)
+            .expect("frame within term")
+    }
+
+    /// Ordered (release) write of the frame length at `term_offset`.
+    #[inline]
+    pub fn frame_length_ordered(term: &AtomicBuffer<'_>, term_offset: usize, frame_length: i32) {
+        term.put_i32_ordered(term_offset, frame_length)
+            .expect("frame within term")
+    }
+
+    /// Frame type at `term_offset`.
+    #[inline]
+    pub fn frame_type(term: &AtomicBuffer<'_>, term_offset: usize) -> u16 {
+        term.get_u16(term_offset + TYPE_FIELD_OFFSET)
+            .expect("frame within term")
+    }
+
+    /// Sets the frame type at `term_offset`.
+    #[inline]
+    pub fn set_frame_type(term: &AtomicBuffer<'_>, term_offset: usize, frame_type: u16) {
+        term.put_u16(term_offset + TYPE_FIELD_OFFSET, frame_type)
+            .expect("frame within term")
+    }
+
+    /// Frame flags at `term_offset`.
+    #[inline]
+    pub fn frame_flags(term: &AtomicBuffer<'_>, term_offset: usize) -> u8 {
+        term.get_u8(term_offset + FLAGS_FIELD_OFFSET)
+            .expect("frame within term")
+    }
+
+    /// Sets the frame flags at `term_offset`.
+    #[inline]
+    pub fn set_frame_flags(term: &AtomicBuffer<'_>, term_offset: usize, flags: u8) {
+        term.put_u8(term_offset + FLAGS_FIELD_OFFSET, flags)
+            .expect("frame within term")
+    }
+
+    /// `true` if the frame at `term_offset` is a padding frame.
+    #[inline]
+    pub fn is_padding_frame(term: &AtomicBuffer<'_>, term_offset: usize) -> bool {
+        frame_type(term, term_offset) == frame_type::PAD
+    }
+}
+
+/// Borrowed view of a complete log (three terms plus metadata) over any memory region, heap
+/// or mapped. The metadata section is the last [`LOG_META_DATA_LENGTH`] bytes.
+#[derive(Debug, Clone, Copy)]
+pub struct LogBufferView<'a> {
+    terms: [AtomicBuffer<'a>; PARTITION_COUNT],
+    metadata: LogMetadata<'a>,
+    term_length: usize,
+}
+
+impl<'a> LogBufferView<'a> {
+    /// Splits `buffer` into terms of `term_length` and the trailing metadata section.
+    pub fn new(buffer: AtomicBuffer<'a>, term_length: usize) -> Result<Self, LogBufferError> {
+        check_term_length(term_length as i64)?;
+        let length = buffer.capacity();
+        if length < PARTITION_COUNT * term_length + LOG_META_DATA_LENGTH {
+            return Err(LogBufferError::InvalidLength {
+                length: length as u64,
+                reason: format!("too short for 3 terms of {term_length} plus metadata"),
+            });
+        }
+        Ok(Self {
+            terms: [
+                buffer.view(0, term_length)?,
+                buffer.view(term_length, term_length)?,
+                buffer.view(2 * term_length, term_length)?,
+            ],
+            metadata: LogMetadata::new(
+                buffer.view(length - LOG_META_DATA_LENGTH, LOG_META_DATA_LENGTH)?,
+            )?,
+            term_length,
+        })
+    }
+
+    /// Term length in bytes.
+    pub fn term_length(&self) -> usize {
+        self.term_length
+    }
+
+    /// Term partition `index` (0..3).
+    #[inline]
+    pub fn term(&self, index: usize) -> AtomicBuffer<'a> {
+        self.terms[index]
+    }
+
+    /// All term partitions.
+    pub fn terms(&self) -> [AtomicBuffer<'a>; PARTITION_COUNT] {
+        self.terms
+    }
+
+    /// Log metadata.
+    pub fn metadata(&self) -> LogMetadata<'a> {
+        self.metadata
+    }
+}
+
 /// Memory-mapped log buffer file: three term buffers plus metadata.
 #[derive(Debug)]
 pub struct LogBuffers {
@@ -686,6 +822,11 @@ impl LogBuffers {
     /// Whole mapping.
     pub fn buffer(&self) -> AtomicBuffer<'_> {
         self.mapped.buffer()
+    }
+
+    /// Terms and metadata as a [`LogBufferView`].
+    pub fn view(&self) -> LogBufferView<'_> {
+        LogBufferView::new(self.mapped.buffer(), self.term_length).expect("validated log buffer")
     }
 }
 

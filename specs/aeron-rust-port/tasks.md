@@ -128,7 +128,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 5. Implement log buffer read/write paths in `aeron-client`
-  - [ ] 5.1 Implement concurrent and exclusive term appenders
+  - [x] 5.1 Implement concurrent and exclusive term appenders
     - Message fragmentation with BEGIN/END flags when length exceeds max payload, PAD frame and term rotation via active term count, `append_padding`, reserved value supplier
     - _Requirements: 7.3, 7.4, 14.1, 14.2, 14.9_
 
