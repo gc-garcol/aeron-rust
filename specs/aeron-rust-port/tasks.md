@@ -18,7 +18,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.6_
 
 - [ ] 2. Implement shared primitives in `aeron-agrona`
-  - [ ] 2.1 Implement `AtomicBuffer`
+  - [x] 2.1 Implement `AtomicBuffer`
     - Plain get/put, get-volatile (acquire), put-ordered (release), compare-and-set and get-and-add for i32/i64; little-endian storage on all hosts
     - Feature-gated bounds checking returning `BufferError::OutOfBounds`; alignment checking for atomic ops returning `BufferError::Misaligned`
     - Support heap-backed and mmap-backed regions; document every `unsafe` block with `// SAFETY:`

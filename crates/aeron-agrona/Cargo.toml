@@ -7,8 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["bounds-check"]
+# Bounds checking on every AtomicBuffer access (Req 2.3). Disabling it removes the
+# check from the hot path; out-of-range access then becomes undefined behaviour.
+bounds-check = []
+
 [dependencies]
 thiserror.workspace = true
+memmap2.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

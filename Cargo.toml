@@ -36,6 +36,7 @@ aeron-cluster-client = { path = "crates/aeron-cluster-client" }
 # External crates (exact pins)
 thiserror = "=2.0.12"
 proptest = "=1.5.0"
+memmap2 = "=0.9.5"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
