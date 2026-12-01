@@ -42,7 +42,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Use multiple producer threads with tagged messages and verify per-producer order
     - **Validates: Requirements 3.2**
 
-  - [ ]* 2.6 Write property test for `OneToOneRingBuffer`
+  - [x]* 2.6 Write property test for `OneToOneRingBuffer`
     - **Property 3: One-to-one ring buffer round-trip**
     - **Validates: Requirements 3.8**
 
