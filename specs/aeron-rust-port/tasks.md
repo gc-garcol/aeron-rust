@@ -198,7 +198,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - NOT_CONNECTED, BACK_PRESSURED, ADMIN_ACTION, CLOSED, MAX_POSITION_EXCEEDED, CnC version mismatch
     - _Requirements: 8.4, 14.4, 14.5, 14.6, 14.7, 14.8_
 
-- [ ] 8. Checkpoint - Ensure all tests pass
+- [x] 8. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 9. Implement UDP transport in `aeron-driver`
