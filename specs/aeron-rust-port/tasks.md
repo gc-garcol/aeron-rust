@@ -137,7 +137,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - `FragmentAssembler` reassembles BEGIN..END per session id and discards orphan middle fragments, resetting session state
     - _Requirements: 15.1, 15.2, 15.3, 15.4, 15.6, 15.7_
 
-  - [ ]* 5.3 Write property test for log buffer round-trip
+  - [x]* 5.3 Write property test for log buffer round-trip
     - **Property 8: Log buffer write/read round-trip**
     - Generate messages larger than max payload to force fragmentation and term rotation
     - **Validates: Requirements 7.6**
