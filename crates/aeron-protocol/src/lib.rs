@@ -3,6 +3,8 @@
 
 pub mod frame;
 pub mod printer;
+pub mod uri;
 
 pub use frame::{Frame, FrameCodec, FrameError};
 pub use printer::FramePrinter;
+pub use uri::{ChannelUri, ChannelUriParser, ChannelUriPrinter, Media, UriError};

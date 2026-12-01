@@ -97,7 +97,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - `to_wire_bytes(&Frame)` and `to_text(&Frame)` describing every header field
     - _Requirements: 5.6_
 
-  - [ ] 3.6 Implement `ChannelUriParser` and `ChannelUriPrinter`
+  - [x] 3.6 Implement `ChannelUriParser` and `ChannelUriPrinter`
     - Parse `aeron:udp?...`, `aeron:ipc?...` and the `aeron-spy:` prefix into `ChannelUri { prefix, media, params: BTreeMap }`
     - Recognize all parameters listed in Req 6.2; return `UriError { position, cause }` for invalid syntax or unsupported media; print canonical form
     - _Requirements: 6.1, 6.2, 6.3, 6.4_
