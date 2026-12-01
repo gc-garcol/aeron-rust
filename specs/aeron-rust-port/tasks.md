@@ -127,7 +127,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
 - [x] 4. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 5. Implement log buffer read/write paths in `aeron-client`
+- [x] 5. Implement log buffer read/write paths in `aeron-client`
   - [x] 5.1 Implement concurrent and exclusive term appenders
     - Message fragmentation with BEGIN/END flags when length exceeds max payload, PAD frame and term rotation via active term count, `append_padding`, reserved value supplier
     - _Requirements: 7.3, 7.4, 14.1, 14.2, 14.9_
@@ -146,7 +146,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - **Property 12: Fragment/reassemble round-trip**
     - **Validates: Requirements 15.8**
 
-  - [ ]* 5.5 Write unit tests for controlled poll actions and orphan fragments
+  - [x]* 5.5 Write unit tests for controlled poll actions and orphan fragments
     - ABORT keeps position, BREAK/COMMIT/CONTINUE semantics, orphan middle fragment discarded
     - _Requirements: 15.3, 15.4, 15.7_
 
