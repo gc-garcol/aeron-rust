@@ -282,7 +282,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - _Requirements: 16.3, 16.4_
 
 - [ ] 13. Implement the Catalog in `aeron-archive`
-  - [ ] 13.1 Implement `Catalog`
+  - [x] 13.1 Implement `Catalog`
     - Header and `RecordingDescriptor` layout compatible with upstream; load existing descriptors and continue recording ids; header/checksum validation with descriptive startup error
     - _Requirements: 18.1, 18.2, 18.5_
 
