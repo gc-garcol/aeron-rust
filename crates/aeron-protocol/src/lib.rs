@@ -3,6 +3,7 @@
 
 pub mod cnc;
 pub mod command;
+pub mod counter_types;
 pub mod frame;
 pub mod logbuffer;
 pub mod printer;

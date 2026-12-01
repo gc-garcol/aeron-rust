@@ -546,6 +546,20 @@ impl MappedBuffer {
     pub fn flush(&self) -> io::Result<()> {
         self.map.flush()
     }
+
+    /// Returns a view not tied to the borrow of `self`, for storing alongside an owner
+    /// (typically an `Arc<MappedBuffer>`) in long-lived agent state.
+    ///
+    /// # Safety
+    ///
+    /// The caller must keep this `MappedBuffer` alive (e.g. hold an `Arc` clone) for as long
+    /// as the returned view, or anything derived from it, is used; the mapping is unmapped
+    /// when the `MappedBuffer` is dropped.
+    pub unsafe fn detached_buffer(&self) -> AtomicBuffer<'static> {
+        // SAFETY: the mapping is valid for `len` bytes until `self` is dropped, which the
+        // caller guarantees outlives every use of the returned view.
+        unsafe { AtomicBuffer::from_raw_parts(self.ptr, self.map.len()) }
+    }
 }
 
 #[cfg(test)]

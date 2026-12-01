@@ -155,7 +155,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Read upstream-named keys from environment variables and system-property-style config (`aeron.dir`, `aeron.threading.mode`, `aeron.term.buffer.length`, `aeron.mtu.length`, timeouts, etc.)
     - _Requirements: 9.1, 9.2_
 
-  - [ ] 6.2 Implement CnC file creation, active driver detection and system counters
+  - [x] 6.2 Implement CnC file creation, active driver detection and system counters
     - Create `cnc.dat` in `aeron.dir` with compatible header; refuse to start if an active driver's CnC is present
     - Allocate system counters with upstream type ids and labels; wire `DistinctErrorLog` for agent errors
     - _Requirements: 4.5, 4.6, 8.1, 8.7_

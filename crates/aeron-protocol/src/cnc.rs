@@ -370,6 +370,23 @@ impl CncFile {
         CncView::new(self.mapped.buffer()).expect("cnc file at least metadata length")
     }
 
+    /// View not tied to the borrow of `self`, for agent state that also owns the file.
+    ///
+    /// # Safety
+    ///
+    /// The caller must keep this `CncFile` alive (e.g. via an `Arc` held next to the view)
+    /// for as long as the returned view or anything derived from it is used.
+    pub unsafe fn detached_view(&self) -> CncView<'static> {
+        // SAFETY: forwarded to the caller per this function's contract.
+        CncView::new(unsafe { self.mapped.detached_buffer() })
+            .expect("cnc file at least metadata length")
+    }
+
+    /// Length of the mapped file.
+    pub fn length(&self) -> usize {
+        self.mapped.capacity()
+    }
+
     /// Flushes the mapping to disk.
     pub fn flush(&self) -> io::Result<()> {
         self.mapped.flush()
