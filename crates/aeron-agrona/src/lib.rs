@@ -2,10 +2,14 @@
 //! counters, error log, idle strategies and agent runner.
 
 pub mod atomic_buffer;
+pub mod broadcast;
 pub mod ring_buffer;
 
 pub use atomic_buffer::{
     AlignedBuffer, AtomicBuffer, BufferError, BufferResult, MappedBuffer, CACHE_LINE_LENGTH,
+};
+pub use broadcast::{
+    BroadcastError, BroadcastReceiver, BroadcastTransmitter, CopyBroadcastReceiver,
 };
 pub use ring_buffer::{ManyToOneRingBuffer, OneToOneRingBuffer, RingBuffer, RingBufferError};
 

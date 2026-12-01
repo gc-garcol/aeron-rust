@@ -50,7 +50,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Oversized message rejection, full buffer returns `false`, trailer offsets match Agrona constants
     - _Requirements: 3.1, 3.3, 3.4_
 
-  - [ ] 2.8 Implement `BroadcastTransmitter` and `BroadcastReceiver`
+  - [x] 2.8 Implement `BroadcastTransmitter` and `BroadcastReceiver`
     - Record and trailer layout compatible with Agrona; lapped detection and lapped count on the receiver; copy-receiver helper for the client side
     - _Requirements: 3.6, 3.7_
 
