@@ -29,8 +29,14 @@ proptest! {
         prop_assert_eq!(max_payload, mtu as usize - data::HEADER_LENGTH);
 
         let filler = vec![0u8; MAX_MESSAGE_LENGTH];
+        // Framed size depends on the MTU (small MTUs roughly double it), so only prefill while
+        // the filler still fits in the first term.
+        let framed_filler = appender.framed_length(filler.len()) as i64;
         for _ in 0..prefill {
             let tail = appender.tail().unwrap();
+            if tail.position + framed_filler > TERM_LENGTH as i64 {
+                break;
+            }
             prop_assert!(matches!(appender.append(tail.partition_index, &[&filler], None).unwrap(), AppendOutcome::Position(_)));
         }
         let start = appender.tail().unwrap().position;
