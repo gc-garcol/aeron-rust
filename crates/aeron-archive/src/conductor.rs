@@ -8,10 +8,23 @@ use aeron_client::{Aeron, Context, FragmentAssembler, Header, Subscription};
 use aeron_sbe::archive::Message;
 use aeron_sbe::SbeError;
 
-use crate::catalog::{Catalog, CatalogError};
+use aeron_protocol::ChannelUri;
+use aeron_sbe::archive::{
+    BooleanType, RecordingSignal, RecordingSubscriptionDescriptor, SourceLocation,
+};
+
+use crate::catalog::{Catalog, CatalogError, RecordingDescriptorEntry, NULL_VALUE};
 use crate::context::{ArchiveContext, Authenticator};
-use crate::control::{ControlSession, GENERIC_ERROR};
+use crate::control::{
+    ControlSession, ACTIVE_RECORDING, ACTIVE_SUBSCRIPTION, GENERIC_ERROR, INVALID_EXTENSION,
+    UNKNOWN_RECORDING, UNKNOWN_SUBSCRIPTION,
+};
 use crate::mark_file::ArchiveMarkFile;
+use crate::recording::{
+    allocate_position_counter, strip_channel, RecordingSession, RecordingSubscription,
+    RecordingTarget,
+};
+use crate::segment::{segment_length_for, RecordingWriter};
 
 /// Errors starting an archive.
 #[derive(Debug, thiserror::Error)]
@@ -38,6 +51,8 @@ pub struct ArchiveConductor {
     control_subscriptions: Vec<(Subscription, FragmentAssembler<RequestHandler>)>,
     requests: Arc<Mutex<Vec<Vec<u8>>>>,
     pub(crate) sessions: Vec<ControlSession>,
+    pub(crate) recording_subscriptions: Vec<RecordingSubscription>,
+    pub(crate) recording_sessions: Vec<RecordingSession>,
     authenticator: Box<dyn Authenticator>,
     clock: SystemEpochClock,
     mark_deadline_ms: i64,
@@ -107,6 +122,8 @@ impl ArchiveConductor {
             control_subscriptions,
             requests,
             sessions: Vec::new(),
+            recording_subscriptions: Vec::new(),
+            recording_sessions: Vec::new(),
             authenticator,
             clock,
             mark_deadline_ms: now_ms + 1_000,
@@ -201,6 +218,151 @@ impl ArchiveConductor {
     /// Requests that operate on recordings, replays and replication.
     fn on_operation(&mut self, message: Message) {
         let (control_session_id, correlation_id) = request_ids(&message);
+        if self.session_index(control_session_id).is_none() {
+            return;
+        }
+        match message {
+            Message::StartRecordingRequest(m) => self.on_start_recording(
+                m.control_session_id,
+                m.correlation_id,
+                m.stream_id,
+                m.source_location,
+                false,
+                &m.channel,
+                RecordingTarget::New,
+            ),
+            Message::StartRecordingRequest2(m) => self.on_start_recording(
+                m.control_session_id,
+                m.correlation_id,
+                m.stream_id,
+                m.source_location,
+                m.auto_stop == BooleanType::True,
+                &m.channel,
+                RecordingTarget::New,
+            ),
+            Message::ExtendRecordingRequest(m) => self.on_extend_recording(
+                m.control_session_id,
+                m.correlation_id,
+                m.recording_id,
+                m.stream_id,
+                m.source_location,
+                false,
+                &m.channel,
+            ),
+            Message::ExtendRecordingRequest2(m) => self.on_extend_recording(
+                m.control_session_id,
+                m.correlation_id,
+                m.recording_id,
+                m.stream_id,
+                m.source_location,
+                m.auto_stop == BooleanType::True,
+                &m.channel,
+            ),
+            Message::StopRecordingRequest(m) => {
+                let stripped = ChannelUri::parse(&m.channel).map(|u| strip_channel(&u));
+                let index = stripped.ok().and_then(|stripped| {
+                    self.recording_subscriptions
+                        .iter()
+                        .position(|r| r.stream_id == m.stream_id && r.stripped_channel == stripped)
+                });
+                match index {
+                    Some(i) => {
+                        self.recording_subscriptions.remove(i);
+                        self.with_session(control_session_id, |s| s.send_ok(correlation_id, 0));
+                    }
+                    None => self.with_session(control_session_id, |s| {
+                        s.send_error(
+                            correlation_id,
+                            UNKNOWN_SUBSCRIPTION,
+                            &format!(
+                                "no recording found for streamId={} channel={}",
+                                m.stream_id, m.channel
+                            ),
+                        )
+                    }),
+                }
+            }
+            Message::StopRecordingSubscriptionRequest(m) => {
+                match self
+                    .recording_subscriptions
+                    .iter()
+                    .position(|r| r.subscription_id == m.subscription_id)
+                {
+                    Some(i) => {
+                        self.recording_subscriptions.remove(i);
+                        self.with_session(control_session_id, |s| s.send_ok(correlation_id, 0));
+                    }
+                    None => self.with_session(control_session_id, |s| {
+                        s.send_error(
+                            correlation_id,
+                            UNKNOWN_SUBSCRIPTION,
+                            &format!(
+                                "no recording subscription found for subscriptionId={}",
+                                m.subscription_id
+                            ),
+                        )
+                    }),
+                }
+            }
+            Message::StopRecordingByIdentityRequest(m) => {
+                let found = self
+                    .recording_sessions
+                    .iter()
+                    .find(|r| r.recording_id == m.recording_id)
+                    .map(|r| r.subscription_id);
+                if let Some(subscription_id) = found {
+                    self.recording_subscriptions
+                        .retain(|r| r.subscription_id != subscription_id);
+                }
+                let stopped = i64::from(found.is_some());
+                self.with_session(control_session_id, |s| s.send_ok(correlation_id, stopped));
+            }
+            Message::RecordingPositionRequest(m) => {
+                let position = self.active_position(m.recording_id).unwrap_or(NULL_VALUE);
+                self.with_session(control_session_id, |s| s.send_ok(correlation_id, position));
+            }
+            Message::ListRecordingSubscriptionsRequest(m) => {
+                let matching: Vec<RecordingSubscriptionDescriptor> = self
+                    .recording_subscriptions
+                    .iter()
+                    .filter(|r| {
+                        (m.apply_stream_id != BooleanType::True || r.stream_id == m.stream_id)
+                            && r.stripped_channel.contains(&m.channel)
+                    })
+                    .skip(m.pseudo_index.max(0) as usize)
+                    .take(m.subscription_count.max(0) as usize)
+                    .map(|r| RecordingSubscriptionDescriptor {
+                        control_session_id,
+                        correlation_id,
+                        subscription_id: r.subscription_id,
+                        stream_id: r.stream_id,
+                        stripped_channel: r.stripped_channel.clone(),
+                    })
+                    .collect();
+                self.with_session(control_session_id, |s| {
+                    if matching.is_empty() {
+                        s.send_response(
+                            correlation_id,
+                            m.pseudo_index as i64,
+                            aeron_sbe::archive::ControlResponseCode::SubscriptionUnknown,
+                            "",
+                        );
+                    }
+                    for d in matching {
+                        let mut bytes = Vec::new();
+                        if d.encode(&mut bytes).is_ok() {
+                            s.queue(bytes);
+                        }
+                    }
+                });
+            }
+            other => self.on_catalog_operation(other),
+        }
+    }
+
+    /// Catalog, replay and replication requests (later tasks).
+    fn on_catalog_operation(&mut self, message: Message) {
+        let (control_session_id, correlation_id) = request_ids(&message);
         self.with_session(control_session_id, |s| {
             s.send_error(
                 correlation_id,
@@ -208,6 +370,317 @@ impl ArchiveConductor {
                 &format!("unsupported request templateId={}", message.template_id()),
             )
         });
+    }
+
+    /// Recorded position of an active recording.
+    pub(crate) fn active_position(&self, recording_id: i64) -> Option<i64> {
+        self.recording_sessions
+            .iter()
+            .find(|r| r.recording_id == recording_id)
+            .map(|r| r.recorded_position())
+    }
+
+    fn subscribe_for_recording(
+        &self,
+        channel: &str,
+        stream_id: i32,
+        source_location: SourceLocation,
+    ) -> Result<(aeron_client::Subscription, String), String> {
+        let uri =
+            ChannelUri::parse(channel).map_err(|e| format!("invalid channel {channel}: {e}"))?;
+        let stripped = strip_channel(&uri);
+        let channel = if source_location == SourceLocation::Local && uri.is_udp() && !uri.is_spy() {
+            format!("aeron-spy:{channel}")
+        } else {
+            channel.to_string()
+        };
+        let subscription = self
+            .aeron
+            .add_subscription(&channel, stream_id)
+            .map_err(|e| e.to_string())?;
+        Ok((subscription, stripped))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_start_recording(
+        &mut self,
+        control_session_id: i64,
+        correlation_id: i64,
+        stream_id: i32,
+        source_location: SourceLocation,
+        auto_stop: bool,
+        channel: &str,
+        target: RecordingTarget,
+    ) {
+        if let Ok(uri) = ChannelUri::parse(channel) {
+            let stripped = strip_channel(&uri);
+            if self
+                .recording_subscriptions
+                .iter()
+                .any(|r| r.stream_id == stream_id && r.stripped_channel == stripped)
+            {
+                self.with_session(control_session_id, |s| {
+                    s.send_error(
+                        correlation_id,
+                        ACTIVE_SUBSCRIPTION,
+                        &format!("recording exists for streamId={stream_id} channel={channel}"),
+                    )
+                });
+                return;
+            }
+        }
+        match self.subscribe_for_recording(channel, stream_id, source_location) {
+            Ok((subscription, stripped)) => {
+                let subscription_id = subscription.registration_id();
+                self.recording_subscriptions.push(RecordingSubscription {
+                    subscription_id,
+                    subscription,
+                    stream_id,
+                    stripped_channel: stripped,
+                    original_channel: channel.to_string(),
+                    control_session_id,
+                    correlation_id,
+                    auto_stop,
+                    target,
+                    seen_images: Vec::new(),
+                });
+                self.with_session(control_session_id, |s| {
+                    s.send_ok(correlation_id, subscription_id)
+                });
+            }
+            Err(e) => self.with_session(control_session_id, |s| {
+                s.send_error(correlation_id, GENERIC_ERROR, &e)
+            }),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_extend_recording(
+        &mut self,
+        control_session_id: i64,
+        correlation_id: i64,
+        recording_id: i64,
+        stream_id: i32,
+        source_location: SourceLocation,
+        auto_stop: bool,
+        channel: &str,
+    ) {
+        let error = match self.catalog.descriptor(recording_id) {
+            Err(_) => Some((UNKNOWN_RECORDING, format!("unknown recording id: {recording_id}"))),
+            Ok(d) if d.stream_id != stream_id => Some((
+                INVALID_EXTENSION,
+                format!("cannot extend recording {recording_id} with streamId={stream_id} for existing streamId={}", d.stream_id),
+            )),
+            Ok(_) if self.active_position(recording_id).is_some() => Some((
+                ACTIVE_RECORDING,
+                format!("cannot extend active recording {recording_id}"),
+            )),
+            Ok(_) => None,
+        };
+        if let Some((relevant_id, message)) = error {
+            self.with_session(control_session_id, |s| {
+                s.send_error(correlation_id, relevant_id, &message)
+            });
+            return;
+        }
+        self.on_start_recording(
+            control_session_id,
+            correlation_id,
+            stream_id,
+            source_location,
+            auto_stop,
+            channel,
+            RecordingTarget::Extend(recording_id),
+        );
+    }
+
+    /// Starts recording sessions for new images of recording subscriptions (Req 17.1, 17.4).
+    fn check_new_images(&mut self, now_ms: i64) -> usize {
+        let mut work = 0;
+        let mut started = Vec::new();
+        for (index, r) in self.recording_subscriptions.iter_mut().enumerate() {
+            for image in r.subscription.images().iter() {
+                if !r.seen_images.contains(&image.correlation_id()) {
+                    r.seen_images.push(image.correlation_id());
+                    started.push((index, Arc::clone(image)));
+                }
+            }
+        }
+        for (index, image) in started {
+            work += 1;
+            if let Err(e) = self.start_session(index, image, now_ms) {
+                let r = &self.recording_subscriptions[index];
+                let (cs, corr) = (r.control_session_id, r.correlation_id);
+                self.with_session(cs, |s| s.send_error(corr, GENERIC_ERROR, &e));
+            }
+        }
+        work
+    }
+
+    fn start_session(
+        &mut self,
+        index: usize,
+        image: Arc<aeron_client::ClientImage>,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let r = &self.recording_subscriptions[index];
+        let term_length = image.term_buffer_length();
+        let segment_length = segment_length_for(self.ctx.segment_file_length, term_length);
+        let join_position = image.join_position();
+        let (recording_id, start_position, signal) = match r.target {
+            RecordingTarget::New => {
+                let recording_id = self
+                    .catalog
+                    .add_new_recording(RecordingDescriptorEntry {
+                        recording_id: 0,
+                        start_timestamp: now_ms,
+                        stop_timestamp: NULL_VALUE,
+                        start_position: join_position,
+                        stop_position: NULL_VALUE,
+                        initial_term_id: image.initial_term_id(),
+                        segment_file_length: segment_length as i32,
+                        term_buffer_length: term_length as i32,
+                        mtu_length: image.mtu_length(),
+                        session_id: image.session_id(),
+                        stream_id: r.stream_id,
+                        stripped_channel: r.stripped_channel.clone(),
+                        original_channel: r.original_channel.clone(),
+                        source_identity: image.source_identity().to_string(),
+                    })
+                    .map_err(|e| e.to_string())?;
+                (recording_id, join_position, RecordingSignal::Start)
+            }
+            RecordingTarget::Extend(recording_id) => {
+                if self
+                    .recording_sessions
+                    .iter()
+                    .any(|s| s.recording_id == recording_id)
+                {
+                    return Ok(());
+                }
+                let d = self
+                    .catalog
+                    .descriptor(recording_id)
+                    .map_err(|e| e.to_string())?;
+                if d.term_buffer_length as usize != term_length
+                    || d.mtu_length != image.mtu_length()
+                    || d.initial_term_id != image.initial_term_id()
+                    || d.stop_position != join_position
+                {
+                    return Err(format!(
+                        "cannot extend recording {recording_id}: image termLength={term_length} mtu={} initialTermId={} joinPosition={join_position} does not match termLength={} mtu={} initialTermId={} stopPosition={}",
+                        image.mtu_length(),
+                        image.initial_term_id(),
+                        d.term_buffer_length,
+                        d.mtu_length,
+                        d.initial_term_id,
+                        d.stop_position
+                    ));
+                }
+                self.catalog
+                    .extend(recording_id)
+                    .map_err(|e| e.to_string())?;
+                (recording_id, d.start_position, RecordingSignal::Extend)
+            }
+        };
+        let r = &self.recording_subscriptions[index];
+        let (counter, registration_id) = allocate_position_counter(
+            &self.aeron,
+            self.archive_id,
+            recording_id,
+            image.session_id(),
+            r.stream_id,
+            &r.stripped_channel,
+            image.source_identity(),
+        )
+        .map_err(|e| e.to_string())?;
+        counter.set_ordered(join_position);
+        let writer = RecordingWriter::new(
+            &self.ctx.archive_dir,
+            recording_id,
+            start_position,
+            join_position,
+            term_length,
+            segment_length,
+            self.ctx.file_sync_level,
+        );
+        let (cs, corr, subscription_id, auto_stop) = (
+            r.control_session_id,
+            r.correlation_id,
+            r.subscription_id,
+            r.auto_stop,
+        );
+        self.recording_sessions.push(RecordingSession {
+            recording_id,
+            subscription_id,
+            control_session_id: cs,
+            correlation_id: corr,
+            image,
+            writer,
+            position: counter,
+            position_registration_id: registration_id,
+            auto_stop,
+            stopped: false,
+            error: None,
+        });
+        self.with_session(cs, |s| {
+            s.send_signal(corr, recording_id, subscription_id, join_position, signal)
+        });
+        Ok(())
+    }
+
+    /// Records active sessions and finishes those whose image is done (Req 17.3, 17.7).
+    fn do_recordings(&mut self, now_ms: i64) -> usize {
+        let mut work = 0;
+        let max = self.ctx.file_io_max_length;
+        for session in &mut self.recording_sessions {
+            work += session.record(max);
+        }
+        let subscriptions: Vec<i64> = self
+            .recording_subscriptions
+            .iter()
+            .map(|r| r.subscription_id)
+            .collect();
+        let mut index = 0;
+        while index < self.recording_sessions.len() {
+            let session = &self.recording_sessions[index];
+            let subscription_gone = !subscriptions.contains(&session.subscription_id);
+            if session.stopped || session.is_image_done() || subscription_gone {
+                let mut session = self.recording_sessions.remove(index);
+                self.finish_session(&mut session, now_ms);
+                work += 1;
+                continue;
+            }
+            index += 1;
+        }
+        work
+    }
+
+    fn finish_session(&mut self, session: &mut RecordingSession, now_ms: i64) {
+        let _ = session.writer.close();
+        let stop_position = session.recorded_position();
+        let _ = self
+            .catalog
+            .record_stop(session.recording_id, stop_position, now_ms);
+        let _ = self.aeron.remove_counter(session.position_registration_id);
+        let (cs, corr) = (session.control_session_id, session.correlation_id);
+        let (recording_id, subscription_id) = (session.recording_id, session.subscription_id);
+        if let Some(error) = session.error.take() {
+            self.with_session(cs, |s| s.send_error(corr, GENERIC_ERROR, &error));
+        }
+        self.with_session(cs, |s| {
+            s.send_signal(
+                corr,
+                recording_id,
+                subscription_id,
+                stop_position,
+                RecordingSignal::Stop,
+            )
+        });
+        if session.auto_stop {
+            self.recording_subscriptions
+                .retain(|r| r.subscription_id != subscription_id);
+        }
     }
 
     fn do_sessions(&mut self, now_ms: i64) -> usize {
@@ -229,6 +702,8 @@ impl ArchiveConductor {
     /// One duty cycle.
     pub fn do_work_at(&mut self, now_ms: i64) -> usize {
         let mut work = self.poll_control();
+        work += self.check_new_images(now_ms);
+        work += self.do_recordings(now_ms);
         work += self.do_sessions(now_ms);
         if now_ms >= self.mark_deadline_ms {
             self.mark_deadline_ms = now_ms + 1_000;
@@ -239,6 +714,13 @@ impl ArchiveConductor {
 
     /// Releases resources (`ArchiveConductor.onClose`).
     pub fn close(&mut self) {
+        let now_ms = self.now_ms();
+        let mut sessions = std::mem::take(&mut self.recording_sessions);
+        for session in &mut sessions {
+            session.record(self.ctx.file_io_max_length);
+            self.finish_session(session, now_ms);
+        }
+        self.recording_subscriptions.clear();
         for session in &mut self.sessions {
             session.abort("archive closed");
             session.close();

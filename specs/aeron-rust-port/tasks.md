@@ -299,7 +299,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Control request subscription, control session lifecycle, SBE-based ControlResponse and RecordingSignalEvent, pluggable authenticator with challenge/response
     - _Requirements: 20.1, 20.5_
 
-  - [ ] 14.2 Implement recording
+  - [x] 14.2 Implement recording
     - Start/stop recording subscriptions, recorder writing Segment_Files `<recordingId>-<segmentBasePosition>.rec`, recording position counter, fsync by sync level, stop position/timestamp update with STOP signal, extend recording, duplicate subscription error
     - _Requirements: 17.1, 17.2, 17.3, 17.4, 17.5, 17.6, 17.7_
 
