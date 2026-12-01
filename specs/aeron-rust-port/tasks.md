@@ -85,7 +85,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - **Property 5: Frame header encode/decode round-trip**
     - **Validates: Requirements 5.1, 5.7**
 
-  - [ ]* 3.3 Write property test for frame bytes round-trip
+  - [x]* 3.3 Write property test for frame bytes round-trip
     - **Property 6: Frame bytes decode/encode round-trip**
     - **Validates: Requirements 5.8**
 
