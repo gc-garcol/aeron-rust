@@ -46,7 +46,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - **Property 3: One-to-one ring buffer round-trip**
     - **Validates: Requirements 3.8**
 
-  - [ ]* 2.7 Write unit tests for ring buffer edge cases
+  - [x]* 2.7 Write unit tests for ring buffer edge cases
     - Oversized message rejection, full buffer returns `false`, trailer offsets match Agrona constants
     - _Requirements: 3.1, 3.3, 3.4_
 
