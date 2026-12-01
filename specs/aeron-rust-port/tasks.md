@@ -132,7 +132,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Message fragmentation with BEGIN/END flags when length exceeds max payload, PAD frame and term rotation via active term count, `append_padding`, reserved value supplier
     - _Requirements: 7.3, 7.4, 14.1, 14.2, 14.9_
 
-  - [ ] 5.2 Implement term reader, `Image` and `FragmentAssembler`
+  - [x] 5.2 Implement term reader, `Image` and `FragmentAssembler`
     - `poll`, `controlled_poll` (ABORT, BREAK, COMMIT, CONTINUE with upstream semantics), `block_poll`, `raw_poll` with fragment limits and zero-copy borrowed slices
     - `FragmentAssembler` reassembles BEGIN..END per session id and discards orphan middle fragments, resetting session state
     - _Requirements: 15.1, 15.2, 15.3, 15.4, 15.6, 15.7_
