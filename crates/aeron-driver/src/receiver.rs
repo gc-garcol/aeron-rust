@@ -68,7 +68,8 @@ pub struct ReceiveChannelEndpoint {
     receiver_id: i64,
     group_tag: Option<i64>,
     subscriptions: Vec<(i32, i32)>,
-    pending: Vec<PendingSetup>,
+    pending_elicits: Vec<PendingSetup>,
+    pending_images: Vec<PendingSetup>,
     next_control_elicit_ns: i64,
 }
 
@@ -85,7 +86,8 @@ impl ReceiveChannelEndpoint {
             receiver_id,
             group_tag,
             subscriptions: Vec::new(),
-            pending: Vec::new(),
+            pending_elicits: Vec::new(),
+            pending_images: Vec::new(),
             next_control_elicit_ns: 0,
         }
     }
@@ -144,16 +146,20 @@ impl ReceiveChannelEndpoint {
 
     /// `true` when a pending entry for `(session, stream)` is still in effect; otherwise
     /// records a new one.
-    fn check_pending(&mut self, session_id: i32, stream_id: i32, now_ns: i64) -> bool {
-        self.pending.retain(|p| now_ns - p.deadline_ns < 0);
-        if self
-            .pending
+    fn check_pending(
+        pending: &mut Vec<PendingSetup>,
+        session_id: i32,
+        stream_id: i32,
+        now_ns: i64,
+    ) -> bool {
+        pending.retain(|p| now_ns - p.deadline_ns < 0);
+        if pending
             .iter()
             .any(|p| p.session_id == session_id && p.stream_id == stream_id)
         {
             return true;
         }
-        self.pending.push(PendingSetup {
+        pending.push(PendingSetup {
             session_id,
             stream_id,
             deadline_ns: now_ns + PENDING_SETUPS_TIMEOUT_NS,
@@ -161,9 +167,20 @@ impl ReceiveChannelEndpoint {
         false
     }
 
+    /// Rate limits SETUP elicitation for an unknown source.
+    fn is_elicit_pending(&mut self, session_id: i32, stream_id: i32, now_ns: i64) -> bool {
+        Self::check_pending(&mut self.pending_elicits, session_id, stream_id, now_ns)
+    }
+
+    /// De-duplicates image creation requests while the conductor creates the image.
+    fn is_image_pending(&mut self, session_id: i32, stream_id: i32, now_ns: i64) -> bool {
+        Self::check_pending(&mut self.pending_images, session_id, stream_id, now_ns)
+    }
+
     fn clear_pending(&mut self, session_id: i32, stream_id: i32) {
-        self.pending
-            .retain(|p| !(p.session_id == session_id && p.stream_id == stream_id));
+        let keep = |p: &PendingSetup| !(p.session_id == session_id && p.stream_id == stream_id);
+        self.pending_elicits.retain(keep);
+        self.pending_images.retain(keep);
     }
 }
 
@@ -363,7 +380,7 @@ impl Receiver {
                 }) {
                     image.insert_packet(packet, now_ns, &self.counters.image);
                 } else if endpoint.is_subscribed(stream_id)
-                    && !endpoint.check_pending(session_id, stream_id, now_ns)
+                    && !endpoint.is_elicit_pending(session_id, stream_id, now_ns)
                 {
                     // Data from an unknown source: ask it for a SETUP.
                     let to = endpoint.control_address_for(src);
@@ -388,7 +405,7 @@ impl Receiver {
                     self.counters.invalid_packets.increment();
                     return;
                 }
-                if endpoint.check_pending(session_id, stream_id, now_ns) {
+                if endpoint.is_image_pending(session_id, stream_id, now_ns) {
                     return;
                 }
                 let request = CreateImageRequest {

@@ -566,15 +566,41 @@ impl DriverConductor {
                 let m = RemoveMessage::decode(msg).map_err(malformed)?;
                 self.on_remove_counter(m.registration_id, m.correlation_id)
             }
-            event::ADD_DESTINATION
-            | event::REMOVE_DESTINATION
-            | event::ADD_RCV_DESTINATION
-            | event::REMOVE_RCV_DESTINATION => {
+            event::ADD_DESTINATION => {
+                let m = DestinationMessage::decode(msg).map_err(malformed)?;
+                self.on_add_send_destination(
+                    m.registration_correlation_id,
+                    m.channel,
+                    m.correlation_id,
+                )
+            }
+            event::REMOVE_DESTINATION => {
+                let m = DestinationMessage::decode(msg).map_err(malformed)?;
+                self.on_remove_send_destination(
+                    m.registration_correlation_id,
+                    m.channel,
+                    m.correlation_id,
+                )
+            }
+            event::REMOVE_DESTINATION_BY_ID => {
+                // `DestinationByIdMessageFlyweight`: correlated header, resource registration
+                // id, destination registration id.
+                if msg.len() < 32 {
+                    return Err(malformed(aeron_protocol::command::CommandError::Malformed(
+                        format!("length {} < 32", msg.len()),
+                    )));
+                }
+                let m = CorrelatedMessage::decode(msg).map_err(malformed)?;
+                let resource = i64::from_le_bytes(msg[16..24].try_into().expect("8 bytes"));
+                let destination = i64::from_le_bytes(msg[24..32].try_into().expect("8 bytes"));
+                self.on_remove_send_destination_by_id(resource, destination, m.correlation_id)
+            }
+            event::ADD_RCV_DESTINATION | event::REMOVE_RCV_DESTINATION => {
                 let m = DestinationMessage::decode(msg).map_err(malformed)?;
                 Err(CommandFailure::new(
                     ErrorCode::NotSupported,
                     format!(
-                        "destinations are not supported for registrationId={}",
+                        "receive destinations are not supported for registrationId={}",
                         m.registration_correlation_id
                     ),
                 ))
@@ -1324,6 +1350,106 @@ impl DriverConductor {
             }
             index += 1;
         }
+    }
+
+    /// Send endpoint of the network publication registered as `registration_id` (the
+    /// publication's registration id or a client's publication link id).
+    fn manual_send_endpoint(&self, registration_id: i64) -> Result<i64, CommandFailure> {
+        let publication_registration_id = self
+            .publication_links
+            .iter()
+            .find(|l| l.registration_id == registration_id)
+            .map(|l| l.publication_registration_id)
+            .unwrap_or(registration_id);
+        let publication = self
+            .network_publications
+            .iter()
+            .find(|p| p.registration_id == publication_registration_id)
+            .ok_or_else(|| {
+                CommandFailure::new(
+                    ErrorCode::UnknownPublication,
+                    format!("unknown publication: {registration_id}"),
+                )
+            })?;
+        let endpoint = self
+            .send_endpoints
+            .iter()
+            .find(|e| e.id == publication.endpoint_id)
+            .ok_or_else(|| CommandFailure::generic("publication has no send endpoint"))?;
+        if !endpoint.channel.is_manual_control_mode() {
+            return Err(CommandFailure::generic(format!(
+                "control channel does not allow manual control: channel={}",
+                endpoint.channel.original()
+            )));
+        }
+        Ok(endpoint.id)
+    }
+
+    fn destination_address(destination: &str) -> Result<std::net::SocketAddr, CommandFailure> {
+        let uri = Self::parse_channel(destination)?;
+        if !uri.is_udp() || uri.is_spy() {
+            return Err(CommandFailure::invalid_channel(format!(
+                "destination must be a UDP channel: {destination}"
+            )));
+        }
+        let endpoint = uri.get(param::ENDPOINT).ok_or_else(|| {
+            CommandFailure::invalid_channel(format!(
+                "destination requires an endpoint: {destination}"
+            ))
+        })?;
+        crate::udp_channel::resolve_endpoint(endpoint)
+            .map_err(|e| CommandFailure::new(ErrorCode::UnknownHost, format!("{e}: {destination}")))
+    }
+
+    /// Adds a destination to a manual MDC publication (Req 10.5).
+    fn on_add_send_destination(
+        &mut self,
+        registration_id: i64,
+        destination: &str,
+        correlation_id: i64,
+    ) -> CommandOutcome {
+        let endpoint_id = self.manual_send_endpoint(registration_id)?;
+        let address = Self::destination_address(destination)?;
+        let _ = self.sender_proxy.send(SenderCommand::AddDestination {
+            endpoint_id,
+            registration_id: correlation_id,
+            address,
+        });
+        self.client_proxy.operation_succeeded(correlation_id);
+        Ok(())
+    }
+
+    fn on_remove_send_destination(
+        &mut self,
+        registration_id: i64,
+        destination: &str,
+        correlation_id: i64,
+    ) -> CommandOutcome {
+        let endpoint_id = self.manual_send_endpoint(registration_id)?;
+        let address = Self::destination_address(destination)?;
+        let _ = self.sender_proxy.send(SenderCommand::RemoveDestination {
+            endpoint_id,
+            address,
+        });
+        self.client_proxy.operation_succeeded(correlation_id);
+        Ok(())
+    }
+
+    fn on_remove_send_destination_by_id(
+        &mut self,
+        registration_id: i64,
+        destination_registration_id: i64,
+        correlation_id: i64,
+    ) -> CommandOutcome {
+        let endpoint_id = self.manual_send_endpoint(registration_id)?;
+        let _ = self
+            .sender_proxy
+            .send(SenderCommand::RemoveDestinationById {
+                endpoint_id,
+                registration_id: destination_registration_id,
+            });
+        self.client_proxy.operation_succeeded(correlation_id);
+        Ok(())
     }
 
     fn get_or_create_receive_endpoint(

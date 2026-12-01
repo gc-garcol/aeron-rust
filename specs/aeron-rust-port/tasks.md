@@ -234,7 +234,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - NAK timing, duplicate NAK suppression, overwritten-region NAK counter, unreliable PAD fill
     - _Requirements: 13.1, 13.2, 13.3, 13.4_
 
-  - [ ] 9.9 Implement manual MDC and destination commands
+  - [x] 9.9 Implement manual MDC and destination commands
     - Add/remove destination commands, `control-mode=manual` sending only to added destinations
     - _Requirements: 10.5_
 
