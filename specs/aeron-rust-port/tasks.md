@@ -63,7 +63,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - `allocate` writes ALLOCATED state and returns the id; `free` sets RECLAIMED and reuses ids only after the free-for-reuse timeout; out-of-capacity error when full
     - _Requirements: 4.1, 4.2, 4.3, 4.4_
 
-  - [ ]* 2.11 Write unit tests for `CountersManager`
+  - [x]* 2.11 Write unit tests for `CountersManager`
     - Allocation state, reuse after timeout only, out-of-capacity error, layout offsets
     - _Requirements: 4.1, 4.2, 4.3, 4.4_
 
