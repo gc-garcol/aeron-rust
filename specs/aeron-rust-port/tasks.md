@@ -75,7 +75,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Busy-spin, yielding, sleeping and backoff strategies; `Agent` trait with `do_work()`, `on_start`, `on_close`; `AgentRunner` on a `std` thread and `AgentInvoker` for inline invocation
     - _Requirements: 9.1_
 
-- [ ] 3. Implement the wire protocol in `aeron-protocol`
+- [x] 3. Implement the wire protocol in `aeron-protocol`
   - [x] 3.1 Implement `FrameCodec`
     - Encode/decode DATA, PAD, SETUP, SM, NAK, RTTM, ERR, RSP_SETUP and RES headers with upstream byte layout, frame type, version and flags; little-endian fields; FRAME_ALIGNMENT = 32
     - Return `FrameError::Malformed`, `FrameError::UnsupportedVersion` and `FrameError::UnknownType` as appropriate
@@ -119,7 +119,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - **Property 9: Position / (termId, termOffset) round-trip**
     - **Validates: Requirements 7.5, 7.7**
 
-  - [ ] 3.11 Implement CnC file descriptor and driver-client command/response flyweights
+  - [x] 3.11 Implement CnC file descriptor and driver-client command/response flyweights
     - CnC header (version, region lengths, client liveness timeout, start timestamp, PID) and region offsets
     - Command flyweights (add/remove publication, subscription, counter, destination, client keepalive, client close, terminate driver) and response flyweights (on error, available image, publication ready, operation success, unavailable image, exclusive publication ready, subscription ready, counter ready, unavailable counter, client timeout) with upstream type ids and layouts
     - _Requirements: 8.1, 8.2, 8.3_

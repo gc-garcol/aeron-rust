@@ -1,6 +1,8 @@
 //! Aeron wire protocol: frame codec and printer, channel URI parser and printer, log buffer
 //! layout, CnC layout.
 
+pub mod cnc;
+pub mod command;
 pub mod frame;
 pub mod logbuffer;
 pub mod printer;
