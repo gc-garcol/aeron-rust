@@ -351,6 +351,30 @@ fn gen_data_length(data: &[Data], value: &str) -> String {
         .collect()
 }
 
+fn arbitrary_field(f: &Field) -> String {
+    match &f.ty {
+        TypeDef::Simple { prim, .. } => format!("{}: next() as {}", f.rust_name, prim.rust),
+        TypeDef::Enum { name, prim } => format!(
+            "{}: if next() % 4 == 0 {{ {name}::from_raw(next() as {}) }} else {{ {name}::VALUES.get(next() as usize % {name}::VALUES.len().max(1)).copied().unwrap_or_default() }}",
+            f.rust_name, prim.rust
+        ),
+    }
+}
+
+fn arbitrary_data(d: &Data) -> String {
+    if d.ascii {
+        format!(
+            "{}: (0..next() % 24).map(|_| (32 + next() % 95) as u8 as char).collect()",
+            d.rust_name
+        )
+    } else {
+        format!(
+            "{}: (0..next() % 24).map(|_| next() as u8).collect()",
+            d.rust_name
+        )
+    }
+}
+
 fn gen_group(out: &mut String, g: &Group) {
     let _ = writeln!(out, "/// Entry of a repeating group.");
     let _ = writeln!(out, "#[derive(Debug, Clone, PartialEq, Default)]");
@@ -371,6 +395,23 @@ fn gen_group(out: &mut String, g: &Group) {
         g.block_length,
         gen_data_length(&g.data, "self")
     );
+    let parts: Vec<String> = g
+        .fields
+        .iter()
+        .map(arbitrary_field)
+        .chain(g.data.iter().map(arbitrary_data))
+        .collect();
+    let _ = writeln!(
+        out,
+        "    /// Arbitrary entry drawing values from `next` (property tests)."
+    );
+    let _ = writeln!(out, "    #[doc(hidden)]");
+    let _ = writeln!(
+        out,
+        "    pub fn arbitrary(next: &mut dyn FnMut() -> u64) -> Self {{"
+    );
+    let _ = writeln!(out, "        Self {{ {} }}", parts.join(", "));
+    let _ = writeln!(out, "    }}");
     let _ = writeln!(
         out,
         "    fn encode_entry(&self, out: &mut Vec<u8>) -> Result<(), SbeError> {{"
@@ -483,6 +524,30 @@ fn gen_message(out: &mut String, m: &Message) {
     }
     gen_data_encode(out, &m.data, "self");
     let _ = writeln!(out, "        Ok(out.len() - begin)");
+    let _ = writeln!(out, "    }}");
+    let parts: Vec<String> = m
+        .fields
+        .iter()
+        .map(arbitrary_field)
+        .chain(m.groups.iter().map(|g| {
+            format!(
+                "{}: (0..next() % 3).map(|_| {}::arbitrary(next)).collect()",
+                g.rust_name, g.struct_name
+            )
+        }))
+        .chain(m.data.iter().map(arbitrary_data))
+        .collect();
+    let _ = writeln!(
+        out,
+        "    /// Arbitrary message drawing values from `next` (property tests)."
+    );
+    let _ = writeln!(out, "    #[doc(hidden)]");
+    let _ = writeln!(
+        out,
+        "    pub fn arbitrary(next: &mut dyn FnMut() -> u64) -> Self {{"
+    );
+    let _ = writeln!(out, "        let _ = &next;");
+    let _ = writeln!(out, "        Self {{ {} }}", parts.join(", "));
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "    /// Encodes into a new buffer.");
     let _ = writeln!(
@@ -747,6 +812,26 @@ fn generate(file: &Path) -> String {
         out,
         "            other => return Err(SbeError::UnknownTemplate(other)),"
     );
+    let _ = writeln!(out, "        }})");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(
+        out,
+        "    /// Arbitrary message of `template_id` (property tests)."
+    );
+    let _ = writeln!(out, "    #[doc(hidden)]");
+    let _ = writeln!(
+        out,
+        "    pub fn arbitrary(template_id: u16, next: &mut dyn FnMut() -> u64) -> Option<Self> {{"
+    );
+    let _ = writeln!(out, "        Some(match template_id {{");
+    for m in &messages {
+        let _ = writeln!(
+            out,
+            "            {0}::TEMPLATE_ID => Self::{0}({0}::arbitrary(next)),",
+            m.rust_name
+        );
+    }
+    let _ = writeln!(out, "            _ => return None,");
     let _ = writeln!(out, "        }})");
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "    /// Template id of the message.");

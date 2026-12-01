@@ -274,7 +274,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Schema id validation (`SbeError::SchemaMismatch`) and forward-compatible decoding via block length
     - _Requirements: 16.1, 16.2, 16.3, 16.4_
 
-  - [ ]* 12.2 Write property test for SBE round-trip
+  - [x]* 12.2 Write property test for SBE round-trip
     - **Property 13: SBE message encode/decode round-trip**
     - **Validates: Requirements 16.2, 16.5**
 
