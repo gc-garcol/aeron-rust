@@ -126,7 +126,11 @@ impl Aeron {
             return Err(e);
         }
         let deadline = Instant::now() + conductor.context().driver_timeout;
+        let driver_invoker = conductor.context().driver_agent_invoker.clone();
         loop {
+            if let Some(invoke_driver) = &driver_invoker {
+                invoke_driver();
+            }
             conductor.do_work();
             if let Some(response) = conductor.take_response(correlation_id) {
                 return match response {
@@ -147,7 +151,9 @@ impl Aeron {
                     conductor.context().driver_timeout
                 )));
             }
-            std::thread::sleep(Duration::from_millis(1));
+            if driver_invoker.is_none() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
     }
 

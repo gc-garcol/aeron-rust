@@ -10,6 +10,10 @@ use crate::subscription::ImageHandler;
 /// Shared error handler.
 pub type ErrorHandler = Arc<dyn Fn(&AeronError) + Send + Sync>;
 
+/// Runs one duty cycle of an embedded INVOKER-mode media driver and returns its work count
+/// (`Aeron.Context.driverAgentInvoker`).
+pub type DriverAgentInvoker = Arc<dyn Fn() -> usize + Send + Sync>;
+
 /// Default client keepalive interval (500 ms, as upstream).
 pub const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(500);
 /// Default driver timeout (10 s, as upstream `aeron.driver.timeout`).
@@ -30,6 +34,8 @@ pub struct Context {
     pub idle_sleep: Duration,
     /// Run the conductor inline via [`crate::Aeron::conductor_invoke`] instead of a thread.
     pub use_conductor_agent_invoker: bool,
+    /// Invoker of an embedded INVOKER-mode driver, serviced while awaiting driver responses.
+    pub driver_agent_invoker: Option<DriverAgentInvoker>,
     /// Called for asynchronous errors (driver timeout, client timeout, ...).
     pub error_handler: ErrorHandler,
     /// Default handler for images becoming available.
@@ -50,6 +56,7 @@ impl std::fmt::Debug for Context {
                 "use_conductor_agent_invoker",
                 &self.use_conductor_agent_invoker,
             )
+            .field("driver_agent_invoker", &self.driver_agent_invoker.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -70,6 +77,7 @@ impl Default for Context {
             keepalive_interval: KEEPALIVE_INTERVAL,
             idle_sleep: IDLE_SLEEP,
             use_conductor_agent_invoker: false,
+            driver_agent_invoker: None,
             error_handler: Arc::new(|e| eprintln!("aeron client error: {e}")),
             available_image_handler: None,
             unavailable_image_handler: None,

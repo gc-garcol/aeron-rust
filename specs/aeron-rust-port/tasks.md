@@ -189,7 +189,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Poll methods over all images, image list management, no heap allocation on the steady-state `poll` path
     - _Requirements: 15.1, 15.5, 27.4_
 
-  - [ ]* 7.4 Write property test for IPC publication round-trip
+  - [x]* 7.4 Write property test for IPC publication round-trip
     - **Property 10: IPC publication round-trip**
     - Run an embedded driver in INVOKER mode within the test
     - **Validates: Requirements 11.4**
