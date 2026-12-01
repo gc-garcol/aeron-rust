@@ -286,7 +286,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Header and `RecordingDescriptor` layout compatible with upstream; load existing descriptors and continue recording ids; header/checksum validation with descriptive startup error
     - _Requirements: 18.1, 18.2, 18.5_
 
-  - [ ]* 13.2 Write property test for Catalog round-trip
+  - [x]* 13.2 Write property test for Catalog round-trip
     - **Property 14: Catalog descriptor round-trip**
     - **Validates: Requirements 18.6**
 
