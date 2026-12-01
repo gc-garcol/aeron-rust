@@ -1,0 +1,17 @@
+[package]
+name = "aeron-agrona"
+description = "Shared primitives compatible with Agrona: atomic buffer, ring and broadcast buffers, counters, error log, idle strategies and agent runner."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

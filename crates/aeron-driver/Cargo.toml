@@ -1,0 +1,19 @@
+[package]
+name = "aeron-driver"
+description = "Aeron Media Driver: driver conductor, sender, receiver, flow, congestion and loss control."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aeron-agrona.workspace = true
+aeron-protocol.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

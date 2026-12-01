@@ -1,0 +1,20 @@
+[package]
+name = "aeron-cluster"
+description = "Aeron Cluster: consensus module and clustered service container."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aeron-archive.workspace = true
+aeron-client.workspace = true
+aeron-sbe.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

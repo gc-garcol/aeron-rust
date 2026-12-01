@@ -1,0 +1,5 @@
+# Upstream Aeron release used as the reference for wire protocol, file formats and SBE schemas (Req 1.2).
+[aeron]
+version = "1.53.0"
+repository = "https://github.com/aeron-io/aeron"
+tag = "1.53.0"

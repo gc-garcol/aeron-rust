@@ -1,0 +1,21 @@
+[package]
+name = "aeron-benches"
+description = "Benchmarks: EmbeddedPingPong and EmbeddedThroughput equivalents."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aeron-agrona.workspace = true
+aeron-protocol.workspace = true
+aeron-driver.workspace = true
+aeron-client.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

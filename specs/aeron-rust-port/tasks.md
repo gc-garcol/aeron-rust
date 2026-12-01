@@ -10,7 +10,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
 
 ### Phase 1: Transport
 
-- [ ] 1. Set up the Cargo workspace, toolchain pin and CI
+- [x] 1. Set up the Cargo workspace, toolchain pin and CI
   - Create the root `Cargo.toml` workspace manifest and the crates `aeron-agrona`, `aeron-protocol`, `aeron-sbe`, `aeron-driver`, `aeron-client`, `aeron-archive`, `aeron-archive-client`, `aeron-cluster`, `aeron-cluster-client`, plus the `interop/` and `benches/` directories, with dependency directions as described in the design
   - Add `rust-toolchain.toml` pinning stable `1.82.0` and `reference-version.toml` recording `1.53.0`
   - Add `proptest` and `thiserror` as pinned workspace dependencies

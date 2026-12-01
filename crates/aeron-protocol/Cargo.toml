@@ -1,0 +1,18 @@
+[package]
+name = "aeron-protocol"
+description = "Aeron wire protocol: frame codec and printer, channel URI parser and printer, log buffer layout, CnC layout."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aeron-agrona.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

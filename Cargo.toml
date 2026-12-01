@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/aeron-agrona",
+    "crates/aeron-protocol",
+    "crates/aeron-sbe",
+    "crates/aeron-driver",
+    "crates/aeron-client",
+    "crates/aeron-archive",
+    "crates/aeron-archive-client",
+    "crates/aeron-cluster",
+    "crates/aeron-cluster-client",
+    "interop",
+    "benches",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82.0"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# Internal crates
+aeron-agrona = { path = "crates/aeron-agrona" }
+aeron-protocol = { path = "crates/aeron-protocol" }
+aeron-sbe = { path = "crates/aeron-sbe" }
+aeron-driver = { path = "crates/aeron-driver" }
+aeron-client = { path = "crates/aeron-client" }
+aeron-archive = { path = "crates/aeron-archive" }
+aeron-archive-client = { path = "crates/aeron-archive-client" }
+aeron-cluster = { path = "crates/aeron-cluster" }
+aeron-cluster-client = { path = "crates/aeron-cluster-client" }
+
+# External crates (exact pins)
+thiserror = "=2.0.12"
+proptest = "=1.5.0"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+# Req 1.6: every `unsafe` block must carry a `// SAFETY:` comment.
+undocumented_unsafe_blocks = "deny"
