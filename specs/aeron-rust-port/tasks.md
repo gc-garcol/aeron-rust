@@ -238,7 +238,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Add/remove destination commands, `control-mode=manual` sending only to added destinations
     - _Requirements: 10.5_
 
-  - [ ] 9.10 Wire Threading_Modes into the Media_Driver
+  - [x] 9.10 Wire Threading_Modes into the Media_Driver
     - DEDICATED, SHARED_NETWORK, SHARED and INVOKER mapping of Conductor, Sender and Receiver agents
     - _Requirements: 9.1_
 
