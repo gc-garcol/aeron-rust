@@ -1,7 +1,9 @@
 //! Client-side subscription state and images.
 
+use arc_swap::ArcSwap;
+use std::cell::{Cell, UnsafeCell};
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aeron_agrona::AtomicCounter;
@@ -64,8 +66,12 @@ pub(crate) struct SubscriptionState {
     pub(crate) registration_id: i64,
     pub(crate) stream_id: i32,
     pub(crate) channel: String,
-    /// Copy-on-write image list: readers clone the `Arc` (no allocation) and poll lock-free.
-    pub(crate) images: Mutex<Arc<Vec<Arc<ClientImage>>>>,
+    /// Copy-on-write image list: pollers load it lock-free without touching a reference
+    /// count; writers (the conductor) replace it under `images_write`.
+    pub(crate) images: ArcSwap<Vec<Arc<ClientImage>>>,
+    /// Bumped after every change of `images` so handles can keep a cached snapshot.
+    images_version: AtomicU64,
+    images_write: Mutex<()>,
     pub(crate) closed: AtomicBool,
     pub(crate) channel_status_id: AtomicI32,
     pub(crate) available_image_handler: Option<ImageHandler>,
@@ -84,7 +90,9 @@ impl SubscriptionState {
             registration_id,
             stream_id,
             channel,
-            images: Mutex::new(Arc::new(Vec::new())),
+            images: ArcSwap::from_pointee(Vec::new()),
+            images_version: AtomicU64::new(0),
+            images_write: Mutex::new(()),
             closed: AtomicBool::new(false),
             channel_status_id: AtomicI32::new(-1),
             available_image_handler,
@@ -94,25 +102,36 @@ impl SubscriptionState {
 
     /// Snapshot of the current images.
     pub(crate) fn images(&self) -> Arc<Vec<Arc<ClientImage>>> {
-        Arc::clone(&self.images.lock().unwrap_or_else(|e| e.into_inner()))
+        self.images.load_full()
+    }
+
+    fn write_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.images_write.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn publish(&self, images: Vec<Arc<ClientImage>>) {
+        self.images.store(Arc::new(images));
+        self.images_version.fetch_add(1, Ordering::Release);
     }
 
     pub(crate) fn add_image(&self, image: Arc<ClientImage>) {
-        let mut guard = self.images.lock().unwrap_or_else(|e| e.into_inner());
-        let mut images = Vec::with_capacity(guard.len() + 1);
-        images.extend(guard.iter().cloned());
+        let _guard = self.write_lock();
+        let current = self.images.load();
+        let mut images = Vec::with_capacity(current.len() + 1);
+        images.extend(current.iter().cloned());
         images.push(image);
-        *guard = Arc::new(images);
+        self.publish(images);
     }
 
     pub(crate) fn remove_image(&self, correlation_id: i64) -> Option<Arc<ClientImage>> {
-        let mut guard = self.images.lock().unwrap_or_else(|e| e.into_inner());
-        let index = guard
+        let _guard = self.write_lock();
+        let current = self.images.load();
+        let index = current
             .iter()
             .position(|i| i.correlation_id() == correlation_id)?;
-        let mut images: Vec<_> = guard.iter().cloned().collect();
+        let mut images: Vec<_> = current.iter().cloned().collect();
         let removed = images.remove(index);
-        *guard = Arc::new(images);
+        self.publish(images);
         Some(removed)
     }
 
@@ -125,9 +144,9 @@ impl SubscriptionState {
     /// Closes the subscription and all its images, returning them.
     pub(crate) fn close_all(&self) -> Vec<Arc<ClientImage>> {
         self.closed.store(true, Ordering::Release);
-        let mut guard = self.images.lock().unwrap_or_else(|e| e.into_inner());
-        let images: Vec<_> = guard.iter().cloned().collect();
-        *guard = Arc::new(Vec::new());
+        let _guard = self.write_lock();
+        let images: Vec<_> = self.images.load().iter().cloned().collect();
+        self.publish(Vec::new());
         for image in &images {
             image.close();
         }
@@ -135,11 +154,32 @@ impl SubscriptionState {
     }
 }
 
-/// A subscription handle. Poll methods are added in task 7.3.
+/// Images snapshot cached by a subscription handle.
+struct ImageCache {
+    version: u64,
+    images: Arc<Vec<Arc<ClientImage>>>,
+}
+
+/// A subscription handle.
+///
+/// Like upstream `Subscription`, a handle is polled from one thread at a time: it is `Send`
+/// but not `Sync`, which lets polling use a cached image list refreshed only when the
+/// conductor changes it (no atomic reference counting on the poll path).
 pub struct Subscription {
     conductor: crate::aeron::SharedConductor,
     state: Arc<SubscriptionState>,
-    round_robin_index: AtomicUsize,
+    round_robin_index: Cell<usize>,
+    cache: UnsafeCell<ImageCache>,
+    polling: Cell<bool>,
+}
+
+/// Clears the re-entrancy flag when a poll ends, including by panic.
+struct PollingGuard<'a>(&'a Cell<bool>);
+
+impl Drop for PollingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
 }
 
 impl std::fmt::Debug for Subscription {
@@ -156,10 +196,16 @@ impl Subscription {
         conductor: crate::aeron::SharedConductor,
         state: Arc<SubscriptionState>,
     ) -> Self {
+        let cache = ImageCache {
+            version: state.images_version.load(Ordering::Acquire),
+            images: state.images.load_full(),
+        };
         Self {
             conductor,
             state,
-            round_robin_index: AtomicUsize::new(0),
+            round_robin_index: Cell::new(0),
+            cache: UnsafeCell::new(cache),
+            polling: Cell::new(false),
         }
     }
 
@@ -171,16 +217,42 @@ impl Subscription {
         limit: usize,
         mut f: impl FnMut(&ClientImage, usize) -> usize,
     ) -> usize {
-        let images = self.state.images();
-        let length = images.len();
-        if length == 0 {
-            return 0;
+        if self.polling.get() {
+            // Re-entrant poll from a handler: leave the cache to the outer poll.
+            let images = self.state.images.load_full();
+            return self.visit(&images, limit, &mut f);
         }
-        let mut start = self.round_robin_index.fetch_add(1, Ordering::Relaxed) + 1;
+        let version = self.state.images_version.load(Ordering::Acquire);
+        // SAFETY: the handle is not `Sync`, so only this thread touches `cache`, and the
+        // `polling` flag rules out re-entrant access while the reference below is alive.
+        let cache = unsafe { &mut *self.cache.get() };
+        if cache.version != version {
+            cache.images = self.state.images.load_full();
+            cache.version = version;
+        }
+        self.polling.set(true);
+        let _guard = PollingGuard(&self.polling);
+        self.visit(&cache.images, limit, &mut f)
+    }
+
+    #[inline]
+    fn visit(
+        &self,
+        images: &[Arc<ClientImage>],
+        limit: usize,
+        f: &mut impl FnMut(&ClientImage, usize) -> usize,
+    ) -> usize {
+        let length = images.len();
+        match length {
+            0 => return 0,
+            1 => return f(&images[0], limit),
+            _ => {}
+        }
+        let mut start = self.round_robin_index.get() + 1;
         if start >= length {
             start = 0;
-            self.round_robin_index.store(0, Ordering::Relaxed);
         }
+        self.round_robin_index.set(start);
         let mut work = 0;
         for i in (start..length).chain(0..start) {
             if work >= limit {

@@ -60,6 +60,14 @@ pub struct HeaderWriter {
 }
 
 impl HeaderWriter {
+    /// `true` when the default header already carries BEGIN|END flags, so single-frame
+    /// messages need no separate flags write.
+    #[inline]
+    pub fn has_begin_end_flags(&self) -> bool {
+        let flags = (self.version_flags_type >> 40) as u8;
+        flags & data::BEGIN_AND_END_FLAGS == data::BEGIN_AND_END_FLAGS
+    }
+
     /// Builds a writer from a 32-byte default frame header.
     pub fn new(default_header: &[u8; data::HEADER_LENGTH]) -> Self {
         let i32_at =
@@ -665,6 +673,33 @@ impl<'a> ExclusiveTermAppender<'a> {
             return None;
         }
         Some(term)
+    }
+
+    /// Appends a single-frame message (`payload.len() <= max_payload_length`), the hot path of
+    /// `ExclusivePublication.offer` (`appendUnfragmentedMessage`): no vectors, no reserved
+    /// value and the BEGIN|END flags come from the default header.
+    #[inline]
+    pub fn append_unfragmented(&mut self, payload: &[u8]) -> AppendOutcome {
+        debug_assert!(payload.len() <= self.p.max_payload_length);
+        let frame_length = payload.len() + data::HEADER_LENGTH;
+        let framed_length = align(frame_length, FRAME_ALIGNMENT);
+        let offset = self.term_offset;
+        match self.reserve(framed_length) {
+            Some(term) => {
+                self.p
+                    .header_writer
+                    .write(&term, offset, frame_length, self.term_id);
+                term.put_bytes(offset + data::HEADER_LENGTH, payload)
+                    .expect("payload within term");
+                if !self.p.header_writer.has_begin_end_flags() {
+                    frame_descriptor::set_frame_flags(&term, offset, data::BEGIN_AND_END_FLAGS);
+                }
+                frame_descriptor::frame_length_ordered(&term, offset, frame_length as i32);
+                self.term_offset = offset + framed_length;
+                AppendOutcome::Position(self.term_begin_position + self.term_offset as i64)
+            }
+            None => self.new_position(None),
+        }
     }
 
     /// Appends a message made of `vectors`.

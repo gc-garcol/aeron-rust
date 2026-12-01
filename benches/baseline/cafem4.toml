@@ -1,0 +1,6 @@
+# C baseline measured with the upstream 1.53.0 C driver and samples (cping/cpong,
+# streaming_exclusive_publisher/rate_subscriber), IPC, 32-byte messages, DEDICATED with
+# busy-spin sender/receiver and backoff conductor, best of three runs.
+host = "cafem4"
+ping_pong_p99_ns = 250
+throughput_msgs_per_sec = 25080000

@@ -391,7 +391,24 @@ impl ExclusivePublication {
     /// Offers a message (Req 14.2).
     #[inline]
     pub fn offer(&mut self, buffer: &[u8]) -> Result<OfferResult, AppendError> {
-        self.offer_vectored(&[buffer], None)
+        if buffer.len() > self.appender.max_payload_length() {
+            return self.offer_vectored(&[buffer], None);
+        }
+        if self.inner.is_closed() {
+            return Ok(OfferResult::Closed);
+        }
+        let position = self.appender.position();
+        if position < self.inner.limit() {
+            Ok(OfferResult::from_append(
+                self.appender.append_unfragmented(buffer),
+            ))
+        } else {
+            Ok(self.inner.back_pressure_status(
+                position,
+                buffer.len(),
+                self.appender.max_possible_position(),
+            ))
+        }
     }
 
     /// Offers a message gathered from several buffers, with an optional reserved value

@@ -19,3 +19,11 @@ proptest.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "embedded_ping_pong"
+harness = false
+
+[[bench]]
+name = "embedded_throughput"
+harness = false

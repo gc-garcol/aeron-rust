@@ -255,7 +255,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Rust Client with Java/C driver over IPC and UDP unicast; Rust driver vs Java/C driver with 1,000,000 messages over unicast and multicast; `AeronStat` reading a Rust CnC file; 5% packet loss delivery; capture frame fixtures from upstream
     - _Requirements: 4.7, 5.9, 8.8, 10.7, 13.6_
 
-  - [ ] 10.3 Implement benchmarks
+  - [x] 10.3 Implement benchmarks
     - `EmbeddedPingPong` and `EmbeddedThroughput` equivalents under `cargo bench`; comparison against committed C baseline (p99 <= 120%, throughput >= 80%); allocation-counting test for steady-state `offer`/`poll`
     - _Requirements: 27.1, 27.2, 27.3, 27.4_
 
