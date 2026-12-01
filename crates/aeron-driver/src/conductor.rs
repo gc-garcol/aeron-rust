@@ -26,7 +26,7 @@ use aeron_protocol::ChannelUri;
 
 use crate::config::{parse_bool, parse_duration_ns, parse_size, validate_mtu_length, DriverConfig};
 use crate::driver_cnc::{DriverCnc, DriverStartError};
-use crate::flow_control::UnicastFlowControl;
+use crate::flow_control::{self, FlowControl};
 use crate::ipc_publication::{
     IpcPublication, IpcPublicationParams, IpcPublicationState, IpcSubscriber, UntetheredEvent,
     UntetheredState,
@@ -971,6 +971,8 @@ impl DriverConductor {
     ) -> CommandOutcome {
         let udp_channel = UdpChannel::from_uri(uri, channel)
             .map_err(|e| CommandFailure::invalid_channel(format!("{e}: channel={channel}")))?;
+        let flow_control = flow_control::for_channel(&udp_channel, &self.config)
+            .map_err(|e| CommandFailure::invalid_channel(format!("{e}: channel={channel}")))?;
         self.get_or_add_client(client_id)?;
         let endpoint_index = self.get_or_create_send_endpoint(&udp_channel)?;
         let endpoint_id = self.send_endpoints[endpoint_index].id;
@@ -1025,6 +1027,7 @@ impl DriverConductor {
                     client_id,
                     is_exclusive,
                     params,
+                    flow_control,
                 );
                 match result {
                     Ok(index) => {
@@ -1080,6 +1083,7 @@ impl DriverConductor {
         client_id: i64,
         is_exclusive: bool,
         params: &PublicationParams,
+        flow_control: Box<dyn FlowControl>,
     ) -> Result<usize, CommandFailure> {
         let session_id = match params.session_id {
             Some(session_id) => {
@@ -1177,7 +1181,6 @@ impl DriverConductor {
         let log_buffers = Arc::new(log_buffers);
         let shared = Arc::new(PublicationShared::default());
         let now_ns = self.nano_clock.nano_time();
-        let flow_control = Box::new(UnicastFlowControl);
         let ttl = udp_channel.ttl().map(|t| t as i32).unwrap_or(0);
         let _ = self
             .sender_proxy

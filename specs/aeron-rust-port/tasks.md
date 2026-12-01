@@ -210,7 +210,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Send SETUP until first SM, send data within the sender limit, handle SM and RTTM, dynamic MDC sending to receivers registered via SMs on the control endpoint
     - _Requirements: 10.1, 10.4, 13.5_
 
-  - [ ] 9.3 Implement Flow_Control strategies
+  - [x] 9.3 Implement Flow_Control strategies
     - Unicast, max multicast, min multicast (with group min size) and tagged, selected via `fc`; receiver timeout exclusion
     - _Requirements: 12.1, 12.2, 12.3, 12.4_
 

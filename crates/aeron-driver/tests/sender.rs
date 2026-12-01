@@ -270,3 +270,55 @@ fn dynamic_mdc_sends_to_receivers_registered_by_status_messages() {
         assert_eq!(from, control);
     }
 }
+
+#[test]
+fn min_flow_control_waits_for_group_min_size() {
+    let driver = Driver::start("sender-min-fc");
+    let aeron = driver.connect();
+    let control_port = UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let control: SocketAddr = format!("127.0.0.1:{control_port}").parse().unwrap();
+    let channel =
+        format!("aeron:udp?control={control}|control-mode=dynamic|term-length=64k|fc=min,g:/2");
+    let mut publication = aeron.add_exclusive_publication(&channel, 12).unwrap();
+    let sid = publication.session_id();
+    let peers = [Peer::bind(), Peer::bind()];
+    let elicit = aeron_protocol::frame::status_message::SEND_SETUP_FLAG;
+    peers[0].send_sm(control, elicit, sid, 12, 0, 0, 0, 1);
+    let (setup, _) = peers[0].recv_until(|f| matches!(f, Frame::Setup(_)));
+    let Frame::Setup(setup) = setup else {
+        unreachable!()
+    };
+    let term_id = setup.active_term_id;
+
+    // One receiver of a group of two: not connected (Req 12.3).
+    peers[0].send_sm(control, 0, sid, 12, term_id, 0, 8192, 1);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!publication.is_connected());
+
+    // The second receiver completes the group; the limit follows the slowest receiver.
+    peers[1].send_sm(control, elicit, sid, 12, 0, 0, 0, 2);
+    peers[1].send_sm(control, 0, sid, 12, term_id, 0, 1024, 2);
+    peers[0].send_sm(control, 0, sid, 12, term_id, 0, 8192, 1);
+    wait_for(|| publication.is_connected() && publication.position_limit() > 0);
+    for _ in 0..4 {
+        while !publication.offer(&[1u8; 480]).unwrap().is_success() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let mut highest = 0;
+    let quiet = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < quiet {
+        if let Some((Frame::Data { header, payload }, _, _)) =
+            peers[0].recv(Duration::from_millis(50))
+        {
+            if !payload.is_empty() {
+                highest = highest.max(header.term_offset + header.frame_length);
+            }
+        }
+    }
+    assert!(highest > 0 && highest <= 1024, "{highest}");
+}
