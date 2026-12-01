@@ -32,6 +32,9 @@ use crate::ipc_publication::{
     IpcPublication, IpcPublicationParams, IpcPublicationState, IpcSubscriber, UntetheredEvent,
     UntetheredState,
 };
+use crate::loss_detector::{
+    FeedbackDelayGenerator, LossDetector, OptimalMulticastDelayGenerator, StaticDelayGenerator,
+};
 use crate::network_publication::{NetworkPublication, PublicationShared, SenderPublication};
 use crate::publication_image::{
     ImageShared, ImageSubscriber, PublicationImage, PublicationImageState, ReceiverImage,
@@ -40,6 +43,7 @@ use crate::receiver::{
     ConductorEvent, CreateImageRequest, ReceiveChannelEndpoint, Receiver, ReceiverCommand,
     ReceiverCounters,
 };
+use crate::retransmit_handler::RetransmitHandler;
 use crate::sender::{Destinations, SendChannelEndpoint, Sender, SenderCommand, SenderCounters};
 use crate::stream_counters::{self, channel_status};
 use crate::system_counters;
@@ -1238,6 +1242,14 @@ impl DriverConductor {
         let shared = Arc::new(PublicationShared::default());
         let now_ns = self.nano_clock.nano_time();
         let ttl = udp_channel.ttl().map(|t| t as i32).unwrap_or(0);
+        let max_resend = uri_i32(udp_channel.uri(), param::MAX_RESEND)?
+            .unwrap_or(self.config.max_resend)
+            .max(1) as usize;
+        let retransmit_handler = RetransmitHandler::new(
+            self.config.retransmit_unicast_delay_ns,
+            self.config.retransmit_unicast_linger_ns,
+            max_resend,
+        );
         let _ = self
             .sender_proxy
             .send(SenderCommand::AddPublication(Box::new(
@@ -1250,6 +1262,7 @@ impl DriverConductor {
                     sender_position,
                     sender_limit,
                     flow_control,
+                    retransmit_handler,
                     Arc::clone(&shared),
                     Arc::clone(&log_buffers),
                     now_ns,
@@ -1447,6 +1460,7 @@ impl DriverConductor {
             return Ok(());
         };
         let uri = endpoint.channel.uri().clone();
+        let endpoint_is_multicast = endpoint.channel.is_multicast();
         let channel = endpoint.channel.original().to_string();
         let correlation_id = self.cnc.to_driver().next_correlation_id();
         let term_length = request.term_length as usize;
@@ -1534,6 +1548,22 @@ impl DriverConductor {
         )
         .map_err(|e| CommandFailure::invalid_channel(format!("{e}: channel={channel}")))?;
 
+        let nak_delay_ns = uri_param(&uri, param::NAK_DELAY, parse_duration_ns)?
+            .unwrap_or(self.config.nak_unicast_delay_ns);
+        let delay_generator: Box<dyn FeedbackDelayGenerator> = if endpoint_is_multicast {
+            Box::new(OptimalMulticastDelayGenerator::new(
+                self.config.nak_multicast_max_backoff_ns,
+                self.config.nak_multicast_group_size,
+                correlation_id as u64 ^ random_i64() as u64,
+            ))
+        } else {
+            Box::new(StaticDelayGenerator::new(
+                nak_delay_ns,
+                nak_delay_ns * self.config.nak_unicast_retry_delay_ratio,
+            ))
+        };
+        let reliable =
+            uri_param(&uri, param::RELIABLE, parse_bool)?.unwrap_or(self.config.reliable_stream);
         let log_buffers = Arc::new(log_buffers);
         let shared = Arc::new(ImageShared::new(join_position));
         let _ = self
@@ -1546,6 +1576,8 @@ impl DriverConductor {
                 request.control_address,
                 join_position,
                 congestion_control,
+                LossDetector::new(delay_generator),
+                reliable,
                 self.config.image_liveness_timeout_ns,
                 self.config.status_message_timeout_ns,
                 hwm,

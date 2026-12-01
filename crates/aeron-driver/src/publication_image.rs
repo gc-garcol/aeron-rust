@@ -20,6 +20,7 @@ use aeron_protocol::logbuffer::{
 };
 
 use crate::congestion_control::CongestionControl;
+use crate::loss_detector::{fill_gap, scan_for_gap, Gap, LossDetector};
 use crate::network_publication::align;
 use crate::wire::{self, DataView};
 
@@ -76,6 +77,18 @@ pub struct StatusMessageAction {
     pub window: i32,
 }
 
+/// Outcome of [`ReceiverImage::track_rebuild`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RebuildResult {
+    pub work: usize,
+    /// A new gap was detected (feeds congestion control).
+    pub loss_found: bool,
+    /// NAK to send for an expired gap on a reliable stream.
+    pub nak: Option<Gap>,
+    /// An expired gap was filled with padding on an unreliable stream.
+    pub gap_filled: bool,
+}
+
 /// Receiver-side state of an image.
 #[derive(Debug)]
 pub struct ReceiverImage {
@@ -91,6 +104,9 @@ pub struct ReceiverImage {
     rebuild: AtomicCounter<'static>,
     rebuild_position: i64,
     congestion_control: Box<dyn CongestionControl>,
+    loss_detector: LossDetector,
+    reliable: bool,
+    default_header: [u8; data::HEADER_LENGTH],
     receiver_window: i32,
     force_status_message: bool,
     next_sm_position: i64,
@@ -117,6 +133,8 @@ impl ReceiverImage {
         control_address: SocketAddr,
         join_position: i64,
         congestion_control: Box<dyn CongestionControl>,
+        loss_detector: LossDetector,
+        reliable: bool,
         liveness_timeout_ns: i64,
         status_message_timeout_ns: i64,
         hwm: AtomicCounter<'static>,
@@ -142,6 +160,9 @@ impl ReceiverImage {
             rebuild,
             rebuild_position: join_position,
             congestion_control,
+            loss_detector,
+            reliable,
+            default_header: log.metadata().default_frame_header(),
             receiver_window,
             force_status_message: false,
             next_sm_position: join_position,
@@ -266,9 +287,10 @@ impl ReceiverImage {
         packet.len()
     }
 
-    /// Advances the rebuild position over contiguous frames (`TermRebuilder` scan) and
-    /// returns the work count.
-    pub fn track_rebuild(&mut self) -> usize {
+    /// Advances the rebuild position over contiguous frames, then looks for a gap up to the
+    /// high-water mark and runs the NAK timer (Req 13.1). Unreliable streams fill an expired
+    /// gap with padding instead of NAKing it (Req 13.4).
+    pub fn track_rebuild(&mut self, now_ns: i64) -> RebuildResult {
         let hwm = self.hwm.get();
         let mut work = 0;
         while self.rebuild_position < hwm {
@@ -287,7 +309,46 @@ impl ReceiverImage {
         if work > 0 {
             self.rebuild.set_ordered(self.rebuild_position);
         }
-        work
+        let mut gap = None;
+        if self.rebuild_position < hwm {
+            let bits = self.position_bits_to_shift;
+            let term = self
+                .log
+                .term(index_by_position(self.rebuild_position, bits));
+            let offset = self.rebuild_position as usize & (self.term_length - 1);
+            let limit_offset = if self.rebuild_position >> bits == hwm >> bits {
+                hwm as usize & (self.term_length - 1)
+            } else {
+                self.term_length
+            };
+            let term_id =
+                compute_term_id_from_position(self.rebuild_position, bits, self.initial_term_id);
+            gap = scan_for_gap(&term, term_id, offset, limit_offset).1;
+        }
+        let outcome = self.loss_detector.on_scan(gap, now_ns);
+        let mut result = RebuildResult {
+            work,
+            loss_found: outcome.loss_found,
+            nak: None,
+            gap_filled: false,
+        };
+        if let Some(expired) = outcome.expired {
+            if self.reliable {
+                result.nak = Some(expired);
+            } else {
+                let position = compute_position(
+                    expired.term_id,
+                    expired.term_offset,
+                    self.position_bits_to_shift,
+                    self.initial_term_id,
+                );
+                let term = self
+                    .log
+                    .term(index_by_position(position, self.position_bits_to_shift));
+                result.gap_filled = fill_gap(&term, &self.default_header, &expired);
+            }
+        }
+        result
     }
 
     /// Decides whether a status message is due (`trackRebuild` + `sendPendingStatusMessage`).

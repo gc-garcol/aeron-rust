@@ -226,7 +226,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Static window and CUBIC, selected via `cc`
     - _Requirements: 12.5_
 
-  - [ ] 9.7 Implement `LossDetector` and `RetransmitHandler`
+  - [x] 9.7 Implement `LossDetector` and `RetransmitHandler`
     - Gap detection with NAK delay; retransmit after delay, duplicate NAK suppression within linger, ignore overwritten regions and increment counter; PAD fill for `reliable=false`
     - _Requirements: 13.1, 13.2, 13.3, 13.4_
 

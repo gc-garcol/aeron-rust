@@ -20,6 +20,7 @@ use aeron_protocol::logbuffer::{
 };
 
 use crate::flow_control::FlowControl;
+use crate::retransmit_handler::{NakOutcome, RetransmitAction, RetransmitHandler};
 use crate::sender::{SendChannelEndpoint, SenderCounters};
 use crate::wire::{self, NakView, RttmView, StatusMessageView};
 
@@ -114,6 +115,8 @@ pub struct SenderPublication {
     sender_position: AtomicCounter<'static>,
     sender_limit: AtomicCounter<'static>,
     flow_control: Box<dyn FlowControl>,
+    retransmit_handler: RetransmitHandler,
+    due_retransmits: Vec<RetransmitAction>,
     has_initial_connection: bool,
     is_setup_elicited: bool,
     time_of_last_setup_ns: i64,
@@ -135,6 +138,7 @@ impl SenderPublication {
         sender_position: AtomicCounter<'static>,
         sender_limit: AtomicCounter<'static>,
         flow_control: Box<dyn FlowControl>,
+        retransmit_handler: RetransmitHandler,
         shared: Arc<PublicationShared>,
         log_buffers: Arc<LogBuffers>,
         now_ns: i64,
@@ -156,6 +160,8 @@ impl SenderPublication {
             sender_position,
             sender_limit,
             flow_control,
+            retransmit_handler,
+            due_retransmits: Vec::with_capacity(16),
             has_initial_connection: false,
             is_setup_elicited: false,
             time_of_last_setup_ns: now_ns - PUBLICATION_SETUP_TIMEOUT_NS - 1,
@@ -221,7 +227,30 @@ impl SenderPublication {
                     .on_idle(now_ns, self.sender_limit.get(), sender_position, is_eos);
             self.sender_limit.set_ordered(limit);
         }
+        bytes_sent += self.process_retransmits(now_ns, endpoint, counters);
         bytes_sent
+    }
+
+    fn process_retransmits(
+        &mut self,
+        now_ns: i64,
+        endpoint: &mut SendChannelEndpoint,
+        counters: &SenderCounters,
+    ) -> usize {
+        let mut due = std::mem::take(&mut self.due_retransmits);
+        self.retransmit_handler.process_timeouts(now_ns, &mut due);
+        let mut bytes = 0;
+        for action in due.drain(..) {
+            bytes += self.resend(
+                action.term_id,
+                action.term_offset,
+                action.length,
+                endpoint,
+                counters,
+            );
+        }
+        self.due_retransmits = due;
+        bytes
     }
 
     fn setup_message_check(
@@ -355,20 +384,54 @@ impl SenderPublication {
         }
     }
 
-    /// Handles a NAK by resending the requested region (`NetworkPublication.onNak`).
+    /// `true` when `position` is still held in the term buffers behind the sender position.
+    fn is_resendable(&self, position: i64) -> bool {
+        let sender_position = self.sender_position.get();
+        let bottom_resend_window = sender_position
+            - (self.term_length as i64 / 2)
+            - compute_max_message_length(self.term_length) as i64;
+        position < sender_position && position >= bottom_resend_window
+    }
+
+    /// Handles a NAK (`NetworkPublication.onNak`, Req 13.2, 13.3): a region still in the
+    /// term buffer is retransmitted after the retransmit delay, duplicates within the linger
+    /// period are ignored, and NAKs for overwritten (or unsent) data are ignored and counted.
     pub fn on_nak(
         &mut self,
         nak: &NakView<'_>,
+        now_ns: i64,
         endpoint: &mut SendChannelEndpoint,
         counters: &SenderCounters,
     ) -> usize {
-        self.resend(
+        let position = compute_position(
+            nak.term_id(),
+            nak.term_offset(),
+            self.position_bits_to_shift,
+            self.initial_term_id,
+        );
+        if !self.is_resendable(position) {
+            // Counted on the retransmit overflow counter: the system counter for NAKs that
+            // could not be served.
+            counters.retransmit_overflow.increment();
+            return 0;
+        }
+        match self.retransmit_handler.on_nak(
             nak.term_id(),
             nak.term_offset(),
             nak.length(),
-            endpoint,
-            counters,
-        )
+            self.term_length,
+            self.term_length,
+            now_ns,
+        ) {
+            NakOutcome::ResendNow(a) => {
+                self.resend(a.term_id, a.term_offset, a.length, endpoint, counters)
+            }
+            NakOutcome::Overflow => {
+                counters.retransmit_overflow.increment();
+                0
+            }
+            NakOutcome::Delayed | NakOutcome::Duplicate | NakOutcome::Invalid => 0,
+        }
     }
 
     /// Resends `[term_offset, term_offset + length)` of `term_id` if still in the term buffer
@@ -381,17 +444,13 @@ impl SenderPublication {
         endpoint: &mut SendChannelEndpoint,
         counters: &SenderCounters,
     ) -> usize {
-        let sender_position = self.sender_position.get();
         let resend_position = compute_position(
             resend_term_id,
             term_offset,
             self.position_bits_to_shift,
             self.initial_term_id,
         );
-        let bottom_resend_window = sender_position
-            - (self.term_length as i64 / 2)
-            - compute_max_message_length(self.term_length) as i64;
-        if resend_position >= sender_position || resend_position < bottom_resend_window {
+        if !self.is_resendable(resend_position) {
             counters.retransmit_overflow.increment();
             return 0;
         }

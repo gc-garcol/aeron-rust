@@ -450,12 +450,31 @@ impl Receiver {
         let mut index = 0;
         while index < self.images.len() {
             let image = &mut self.images[index];
-            work += image.track_rebuild();
-            image.on_track_rebuild(now_ns, false);
+            let rebuild = image.track_rebuild(now_ns);
+            work += rebuild.work;
+            image.on_track_rebuild(now_ns, rebuild.loss_found);
             let Some(endpoint) = self.endpoints.iter().find(|e| e.id == image.endpoint_id) else {
                 index += 1;
                 continue;
             };
+            if let Some(gap) = rebuild.nak {
+                let mut frame = [0u8; aeron_protocol::frame::nak::HEADER_LENGTH];
+                wire::write_nak(
+                    &mut frame,
+                    image.session_id,
+                    image.stream_id,
+                    gap.term_id,
+                    gap.term_offset,
+                    gap.length,
+                );
+                endpoint.send(&frame, image.control_address, &self.counters);
+                self.counters.nak_messages_sent.increment();
+                work += 1;
+            }
+            if rebuild.gap_filled {
+                self.counters.loss_gap_fills.increment();
+                work += 1;
+            }
             if let Some(action) = image.status_message_due(now_ns) {
                 let mut b = [0u8; wire::SM_WITH_GROUP_TAG_LENGTH];
                 let n = image.encode_status_message(

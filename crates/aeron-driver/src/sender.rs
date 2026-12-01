@@ -418,7 +418,7 @@ impl Sender {
                 self.counters.nak_messages_received.increment();
                 if let Some(index) = find(&self.publications, nak.session_id(), nak.stream_id()) {
                     let endpoint = &mut self.endpoints[endpoint_index];
-                    self.publications[index].on_nak(&nak, endpoint, &self.counters);
+                    self.publications[index].on_nak(&nak, now_ns, endpoint, &self.counters);
                 }
             }
             frame_type::RTTM => {
