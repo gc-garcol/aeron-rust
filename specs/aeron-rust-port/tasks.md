@@ -268,7 +268,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
 
 ### Phase 2: Archive
 
-- [ ] 12. Implement SBE codecs in `aeron-sbe`
+- [x] 12. Implement SBE codecs in `aeron-sbe`
   - [x] 12.1 Implement `build.rs` SBE code generator
     - Vendor `aeron-archive-codecs.xml`, `aeron-cluster-codecs.xml`, `aeron-cluster-mark-codecs.xml` from 1.53.0; generate message header, fixed and var-length fields in schema order and endianness
     - Schema id validation (`SbeError::SchemaMismatch`) and forward-compatible decoding via block length
@@ -278,7 +278,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - **Property 13: SBE message encode/decode round-trip**
     - **Validates: Requirements 16.2, 16.5**
 
-  - [ ]* 12.3 Write unit tests for SBE schema mismatch and forward compatibility
+  - [x]* 12.3 Write unit tests for SBE schema mismatch and forward compatibility
     - _Requirements: 16.3, 16.4_
 
 - [ ] 13. Implement the Catalog in `aeron-archive`
