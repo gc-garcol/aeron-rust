@@ -102,7 +102,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Recognize all parameters listed in Req 6.2; return `UriError { position, cause }` for invalid syntax or unsupported media; print canonical form
     - _Requirements: 6.1, 6.2, 6.3, 6.4_
 
-  - [ ]* 3.7 Write property test for Channel URI round-trip
+  - [x]* 3.7 Write property test for Channel URI round-trip
     - **Property 7: Channel URI print/parse round-trip**
     - **Validates: Requirements 6.4, 6.5**
 
