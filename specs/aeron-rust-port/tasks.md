@@ -106,7 +106,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - **Property 7: Channel URI print/parse round-trip**
     - **Validates: Requirements 6.4, 6.5**
 
-  - [ ]* 3.8 Write unit tests for invalid Channel URIs
+  - [x]* 3.8 Write unit tests for invalid Channel URIs
     - Bad prefix, unsupported media, malformed key-value pairs; verify reported error position
     - _Requirements: 6.3_
 
