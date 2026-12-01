@@ -295,7 +295,7 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - _Requirements: 18.5_
 
 - [ ] 14. Implement Archive conductor, recording and replay
-  - [ ] 14.1 Implement Archive context, `ArchiveConductor` and control sessions
+  - [x] 14.1 Implement Archive context, `ArchiveConductor` and control sessions
     - Control request subscription, control session lifecycle, SBE-based ControlResponse and RecordingSignalEvent, pluggable authenticator with challenge/response
     - _Requirements: 20.1, 20.5_
 
