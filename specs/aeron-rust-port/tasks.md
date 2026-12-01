@@ -175,7 +175,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - _Requirements: 7.2, 8.6, 8.7, 9.5, 9.6_
 
 - [ ] 7. Implement the client API in `aeron-client`
-  - [ ] 7.1 Implement `Aeron` connect and `ClientConductor`
+  - [x] 7.1 Implement `Aeron` connect and `ClientConductor`
     - Map the CnC file, validate CnC major version (version mismatch error), send commands, dispatch broadcast responses, keepalive, driver timeout detection with error handler and resource close
     - Invoke available/unavailable image handlers on subscriptions
     - _Requirements: 8.2, 8.3, 8.4, 8.5, 15.5_
