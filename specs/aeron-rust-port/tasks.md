@@ -166,7 +166,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Validate URIs and parameters (including term length) and send on error with code and message; linger timeout on zero reference count; client liveness timeout releasing resources and sending on client timeout
     - _Requirements: 7.2, 8.6, 9.3, 9.4, 9.5, 9.6, 11.1, 11.2, 11.3_
 
-  - [ ] 6.4 Implement authenticated driver termination
+  - [x] 6.4 Implement authenticated driver termination
     - Terminate driver command with configurable termination validator
     - _Requirements: 9.7_
 

@@ -32,6 +32,7 @@ use crate::ipc_publication::{
 };
 use crate::stream_counters;
 use crate::system_counters;
+use crate::termination::{validator_from_config, TerminationValidator};
 
 /// Channel status indicator id when none is allocated (IPC).
 pub const NO_ID_ALLOCATED: i32 = -1;
@@ -66,8 +67,8 @@ impl CommandFailure {
 
 type CommandOutcome = Result<(), CommandFailure>;
 
-/// Validates driver termination requests (Req 9.7, see [`DriverConductor::set_termination_validator`]).
-pub type TerminationValidator = Box<dyn FnMut(&[u8]) -> bool + Send>;
+/// Hook run once when a terminate-driver request is accepted.
+pub type TerminationHook = Box<dyn FnMut() + Send>;
 
 /// Broadcasts responses to clients.
 struct ClientProxy {
@@ -263,7 +264,8 @@ pub struct DriverConductor {
     timer_check_deadline_ns: i64,
     nano_clock: Arc<dyn NanoClock + Send + Sync>,
     epoch_clock: Arc<dyn EpochClock + Send + Sync>,
-    termination_validator: TerminationValidator,
+    termination_validator: Box<dyn TerminationValidator>,
+    termination_hook: Option<TerminationHook>,
     termination_requested: bool,
     publications_dir: PathBuf,
     // Last: owns the CnC mapping behind every 'static view above.
@@ -303,7 +305,7 @@ impl DriverConductor {
         let publications_dir = config.aeron_dir.join("publications");
         std::fs::create_dir_all(&publications_dir)?;
         std::fs::create_dir_all(config.aeron_dir.join("images"))?;
-        let validator_allows = config.termination_validator == "allow";
+        let termination_validator = validator_from_config(&config.termination_validator);
         let now_ns = nano_clock.nano_time();
         Ok(Self {
             client_proxy: ClientProxy { transmitter },
@@ -316,7 +318,8 @@ impl DriverConductor {
             timer_check_deadline_ns: now_ns + config.timer_interval_ns,
             nano_clock,
             epoch_clock,
-            termination_validator: Box::new(move |_| validator_allows),
+            termination_validator,
+            termination_hook: None,
             termination_requested: false,
             publications_dir,
             config,
@@ -335,8 +338,13 @@ impl DriverConductor {
     }
 
     /// Replaces the termination validator (Req 9.7).
-    pub fn set_termination_validator(&mut self, validator: TerminationValidator) {
-        self.termination_validator = validator;
+    pub fn set_termination_validator(&mut self, validator: impl TerminationValidator + 'static) {
+        self.termination_validator = Box::new(validator);
+    }
+
+    /// Sets a hook run once when termination is accepted (upstream `terminationHook`).
+    pub fn set_termination_hook(&mut self, hook: TerminationHook) {
+        self.termination_hook = Some(hook);
     }
 
     /// `true` once a valid terminate-driver command was received.
@@ -1090,8 +1098,17 @@ impl DriverConductor {
     }
 
     fn on_terminate_driver(&mut self, token: &[u8]) {
-        if (self.termination_validator)(token) {
+        if self.termination_requested {
+            return;
+        }
+        if self
+            .termination_validator
+            .allow_termination(&self.config.aeron_dir, token)
+        {
             self.termination_requested = true;
+            if let Some(hook) = self.termination_hook.as_mut() {
+                hook();
+            }
         }
     }
 

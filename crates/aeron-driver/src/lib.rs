@@ -6,9 +6,14 @@ pub mod driver_cnc;
 pub mod ipc_publication;
 pub mod stream_counters;
 pub mod system_counters;
+pub mod termination;
 
-pub use conductor::{CommandFailure, DriverConductor, TerminationValidator};
+pub use conductor::{CommandFailure, DriverConductor, TerminationHook};
 pub use config::{ConfigError, DriverConfig, IdleStrategyConfig, Properties, ThreadingMode};
 pub use driver_cnc::{is_driver_active, DriverCnc, DriverStartError};
 pub use ipc_publication::{IpcPublication, IpcPublicationState};
 pub use system_counters::{SystemCounterDescriptor, SystemCounters};
+pub use termination::{
+    AllowTerminationValidator, DenyTerminationValidator, TerminationValidator,
+    TokenTerminationValidator,
+};
