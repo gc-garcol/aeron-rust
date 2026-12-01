@@ -67,7 +67,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Allocation state, reuse after timeout only, out-of-capacity error, layout offsets
     - _Requirements: 4.1, 4.2, 4.3, 4.4_
 
-  - [ ] 2.12 Implement `DistinctErrorLog`
+  - [x] 2.12 Implement `DistinctErrorLog`
     - Agrona error-log layout (length, observation count, last/first timestamp, encoded error); increment observation count for duplicate errors
     - _Requirements: 4.6_
 
