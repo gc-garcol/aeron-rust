@@ -93,7 +93,7 @@ All code is Rust (toolchain 1.82.0 stable). Property tests carry the tag comment
     - Short datagrams, wrong version, unknown frame type; decode fixture frames under `interop/fixtures/frames/` and compare with recorded values
     - _Requirements: 5.3, 5.4, 5.5, 5.9_
 
-  - [ ] 3.5 Implement `FramePrinter`
+  - [x] 3.5 Implement `FramePrinter`
     - `to_wire_bytes(&Frame)` and `to_text(&Frame)` describing every header field
     - _Requirements: 5.6_
 
