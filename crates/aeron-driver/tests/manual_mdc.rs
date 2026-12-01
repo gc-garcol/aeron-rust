@@ -85,7 +85,6 @@ fn manual_control_mode_sends_only_to_added_destinations() {
     };
     offer(1);
     let mut got0 = Vec::new();
-    eprintln!(subs[0].image_count(), subs[1].image_count());
     wait_for(|| {
         got0.extend(drain(&subs[0]));
         got0 == [1]
@@ -95,14 +94,11 @@ fn manual_control_mode_sends_only_to_added_destinations() {
 
     // A second destination joins; then the first is removed and its image times out.
     command(event::ADD_DESTINATION, &endpoints[1]);
-    eprintln!(subs[0].image_count(), subs[1].image_count());
     wait_for(|| subs[1].image_count() == 1);
     command(event::REMOVE_DESTINATION, &endpoints[0]);
-    eprintln!(subs[0].image_count(), subs[1].image_count());
     wait_for(|| subs[0].image_count() == 0);
     offer(2);
     let mut got1 = Vec::new();
-    eprintln!(subs[0].image_count(), subs[1].image_count());
     wait_for(|| {
         got1.extend(drain(&subs[1]));
         got1.contains(&2)
