@@ -339,7 +339,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - Record, list, replay, purge flow and connect timeout
     - _Requirements: 20.3, 20.4_
 
-- [ ] 16. Checkpoint - Ensure all tests pass
+- [x] 16. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 17. Implement replication
