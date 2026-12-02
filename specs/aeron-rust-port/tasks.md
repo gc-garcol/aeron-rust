@@ -399,7 +399,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - Sequence Ingress as SessionMessageHeader with leader timestamp, record log via local Archive, follower AppendPosition, leader quorum commit and CommitPosition broadcast
     - _Requirements: 23.1, 23.2, 23.3, 23.4, 23.5_
 
-  - [ ]* 22.2 Write property test for commit position monotonicity
+  - [x]* 22.2 Write property test for commit position monotonicity
     - **Property 19: Commit position is non-decreasing**
     - **Validates: Requirements 23.5**
 

@@ -502,8 +502,9 @@ pub struct Simulation {
     pub elections: Vec<Vec<(i64, i64, Role)>>,
     /// Every time a member acted as leader of a term.
     pub leader_observations: Vec<LeaderObservation>,
-    /// Commit positions observed per member over time.
-    pub commit_history: Vec<Vec<i64>>,
+    /// Commit positions observed per member over time, one list per member lifetime (a
+    /// restart recovers the commit position from storage and starts a new list).
+    pub commit_history: Vec<Vec<Vec<(i64, i64)>>>,
     pub errors: Vec<(i32, String)>,
 }
 
@@ -557,7 +558,7 @@ impl Simulation {
             nodes: (0..n).map(|_| None).collect(),
             elections: vec![Vec::new(); n],
             leader_observations: Vec::new(),
-            commit_history: vec![Vec::new(); n],
+            commit_history: vec![vec![Vec::new()]; n],
             errors: Vec::new(),
         };
         for i in 0..n as i32 {
@@ -628,6 +629,7 @@ impl Simulation {
 
     /// Restarts a crashed member from its storage.
     pub fn restart(&mut self, id: i32) {
+        self.commit_history[id as usize].push(Vec::new());
         self.world.borrow_mut().crashed.retain(|c| *c != id);
         self.start_node(id);
     }
@@ -704,7 +706,10 @@ impl Simulation {
                     leadership_term_id,
                 });
             }
-            self.commit_history[i].push(node.commit_position());
+            let term = node.leadership_term_id();
+            if let Some(lifetime) = self.commit_history[i].last_mut() {
+                lifetime.push((term, node.commit_position()));
+            }
         }
     }
 
