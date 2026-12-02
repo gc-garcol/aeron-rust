@@ -294,6 +294,10 @@ struct ReceiveEndpointEntry {
     channel: UdpChannel,
     ref_count: i32,
     status: AtomicCounter<'static>,
+    /// `control-mode=manual`: transports come from receive destinations.
+    multi_destination: bool,
+    /// Bound transports: destination id, destination channel and local address counter.
+    destinations: Vec<(i64, UdpChannel, AtomicCounter<'static>)>,
 }
 
 /// The driver conductor agent.
@@ -605,15 +609,21 @@ impl DriverConductor {
                 let destination = i64::from_le_bytes(msg[24..32].try_into().expect("8 bytes"));
                 self.on_remove_send_destination_by_id(resource, destination, m.correlation_id)
             }
-            event::ADD_RCV_DESTINATION | event::REMOVE_RCV_DESTINATION => {
+            event::ADD_RCV_DESTINATION => {
                 let m = DestinationMessage::decode(msg).map_err(malformed)?;
-                Err(CommandFailure::new(
-                    ErrorCode::NotSupported,
-                    format!(
-                        "receive destinations are not supported for registrationId={}",
-                        m.registration_correlation_id
-                    ),
-                ))
+                self.on_add_receive_destination(
+                    m.registration_correlation_id,
+                    m.channel,
+                    m.correlation_id,
+                )
+            }
+            event::REMOVE_RCV_DESTINATION => {
+                let m = DestinationMessage::decode(msg).map_err(malformed)?;
+                self.on_remove_receive_destination(
+                    m.registration_correlation_id,
+                    m.channel,
+                    m.correlation_id,
+                )
             }
             event::TERMINATE_DRIVER => {
                 let m = TerminateDriverMessage::decode(msg).map_err(malformed)?;
@@ -1470,12 +1480,19 @@ impl DriverConductor {
         &mut self,
         channel: &UdpChannel,
     ) -> Result<usize, CommandFailure> {
-        if let Some(index) = self
-            .receive_endpoints
-            .iter()
-            .position(|e| e.channel.canonical_form() == channel.canonical_form())
-        {
-            return Ok(index);
+        let multi_destination = channel.is_manual_control_mode();
+        // Every MDS subscription gets its own endpoint: its destinations are its own.
+        if !multi_destination {
+            if let Some(index) = self
+                .receive_endpoints
+                .iter()
+                .position(|e| e.channel.canonical_form() == channel.canonical_form())
+            {
+                return Ok(index);
+            }
+        }
+        if multi_destination {
+            return self.create_multi_destination_endpoint(channel);
         }
         if channel.remote_data().is_none() && !channel.has_explicit_control() {
             return Err(CommandFailure::invalid_channel(format!(
@@ -1501,6 +1518,20 @@ impl DriverConductor {
             channel.original(),
         )
         .map_err(|e| CommandFailure::generic(e.to_string()))?;
+        let local_address = match stream_counters::allocate_local_socket_address(
+            self.cnc.counters(),
+            stream_counters::RECEIVE_LOCAL_SOCKET_ADDRESS_NAME,
+            id,
+            status.id(),
+            &transport.local_addr().to_string(),
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = self.cnc.counters().free(status.id());
+                return Err(CommandFailure::generic(e.to_string()));
+            }
+        };
+        local_address.set_ordered(channel_status::ACTIVE);
         status.set_ordered(channel_status::ACTIVE);
         let receiver_id = random_i64();
         let _ = self
@@ -1513,8 +1544,157 @@ impl DriverConductor {
             channel: channel.clone(),
             ref_count: 0,
             status,
+            multi_destination: false,
+            destinations: vec![(
+                crate::receiver::DEFAULT_DESTINATION_ID,
+                channel.clone(),
+                local_address,
+            )],
         });
         Ok(self.receive_endpoints.len() - 1)
+    }
+
+    /// An endpoint for a `control-mode=manual` subscription, without transports until
+    /// destinations are added.
+    fn create_multi_destination_endpoint(
+        &mut self,
+        channel: &UdpChannel,
+    ) -> Result<usize, CommandFailure> {
+        let id = self.next_endpoint_id;
+        self.next_endpoint_id += 1;
+        let status = stream_counters::allocate_channel_status(
+            self.cnc.counters(),
+            stream_counters::RECEIVE_CHANNEL_STATUS_NAME,
+            aeron_protocol::counter_types::DRIVER_RECEIVE_CHANNEL_STATUS_TYPE_ID,
+            id,
+            channel.original(),
+        )
+        .map_err(|e| CommandFailure::generic(e.to_string()))?;
+        status.set_ordered(channel_status::ACTIVE);
+        let _ = self
+            .receiver_proxy
+            .send(ReceiverCommand::AddEndpoint(Box::new(
+                ReceiveChannelEndpoint::new_multi_destination(id, channel.clone(), random_i64()),
+            )));
+        self.receive_endpoints.push(ReceiveEndpointEntry {
+            id,
+            channel: channel.clone(),
+            ref_count: 0,
+            status,
+            multi_destination: true,
+            destinations: Vec::new(),
+        });
+        Ok(self.receive_endpoints.len() - 1)
+    }
+
+    /// The MDS endpoint of subscription `registration_id`.
+    fn multi_destination_endpoint(&self, registration_id: i64) -> Result<usize, CommandFailure> {
+        let endpoint_id = self
+            .subscription_links
+            .iter()
+            .find(|s| s.registration_id == registration_id)
+            .and_then(|s| s.endpoint_id)
+            .ok_or_else(|| {
+                CommandFailure::new(
+                    ErrorCode::UnknownSubscription,
+                    format!("unknown subscription: registrationId={registration_id}"),
+                )
+            })?;
+        let index = self
+            .receive_endpoints
+            .iter()
+            .position(|e| e.id == endpoint_id)
+            .ok_or_else(|| CommandFailure::generic("receive endpoint not found".to_string()))?;
+        if !self.receive_endpoints[index].multi_destination {
+            return Err(CommandFailure::invalid_channel(format!(
+                "channel does not allow manual control of destinations: {}",
+                self.receive_endpoints[index].channel.original()
+            )));
+        }
+        Ok(index)
+    }
+
+    /// `ADD_RCV_DESTINATION`: binds a transport for `destination` on an MDS subscription.
+    fn on_add_receive_destination(
+        &mut self,
+        registration_id: i64,
+        destination: &str,
+        correlation_id: i64,
+    ) -> CommandOutcome {
+        let index = self.multi_destination_endpoint(registration_id)?;
+        let channel = UdpChannel::parse(destination)
+            .map_err(|e| CommandFailure::invalid_channel(format!("{e}: channel={destination}")))?;
+        if channel.remote_data().is_none() && !channel.has_explicit_control() {
+            return Err(CommandFailure::invalid_channel(format!(
+                "destination requires an endpoint or control: channel={destination}"
+            )));
+        }
+        let transport =
+            UdpTransport::open_receive(&channel, &SocketDefaults::from_config(&self.config))
+                .map_err(|e| {
+                    CommandFailure::new(
+                        ErrorCode::ChannelEndpointError,
+                        format!("{e}: channel={destination}"),
+                    )
+                })?;
+        let entry = &self.receive_endpoints[index];
+        let local_address = stream_counters::allocate_local_socket_address(
+            self.cnc.counters(),
+            stream_counters::RECEIVE_LOCAL_SOCKET_ADDRESS_NAME,
+            correlation_id,
+            entry.status.id(),
+            &transport.local_addr().to_string(),
+        )
+        .map_err(|e| CommandFailure::generic(e.to_string()))?;
+        local_address.set_ordered(channel_status::ACTIVE);
+        let endpoint_id = entry.id;
+        let _ = self.receiver_proxy.send(ReceiverCommand::AddDestination {
+            endpoint_id,
+            destination: Box::new(crate::receiver::ReceiveDestination::new(
+                correlation_id,
+                transport,
+                channel.clone(),
+            )),
+        });
+        self.receive_endpoints[index]
+            .destinations
+            .push((correlation_id, channel, local_address));
+        self.client_proxy.operation_succeeded(correlation_id);
+        Ok(())
+    }
+
+    /// `REMOVE_RCV_DESTINATION`: closes the transport bound for `destination`.
+    fn on_remove_receive_destination(
+        &mut self,
+        registration_id: i64,
+        destination: &str,
+        correlation_id: i64,
+    ) -> CommandOutcome {
+        let index = self.multi_destination_endpoint(registration_id)?;
+        let channel = UdpChannel::parse(destination)
+            .map_err(|e| CommandFailure::invalid_channel(format!("{e}: channel={destination}")))?;
+        let entry = &mut self.receive_endpoints[index];
+        let position = entry
+            .destinations
+            .iter()
+            .position(|(_, c, _)| c.canonical_form() == channel.canonical_form())
+            .ok_or_else(|| {
+                CommandFailure::new(
+                    ErrorCode::UnknownSubscription,
+                    format!("unknown destination: channel={destination}"),
+                )
+            })?;
+        let (destination_id, _, local_address) = entry.destinations.remove(position);
+        let endpoint_id = entry.id;
+        let _ = self
+            .receiver_proxy
+            .send(ReceiverCommand::RemoveDestination {
+                endpoint_id,
+                destination_id,
+            });
+        let _ = self.cnc.counters().free(local_address.id());
+        self.client_proxy.operation_succeeded(correlation_id);
+        Ok(())
     }
 
     /// Links a UDP subscription to an image: allocates its position at the join position
@@ -1713,6 +1893,7 @@ impl DriverConductor {
                 request.endpoint_id,
                 request.session_id,
                 request.stream_id,
+                request.destination_id,
                 request.control_address,
                 join_position,
                 congestion_control,
@@ -2100,6 +2281,9 @@ impl DriverConductor {
                     let _ = self
                         .receiver_proxy
                         .send(ReceiverCommand::RemoveEndpoint(entry.id));
+                    for (_, _, local_address) in &entry.destinations {
+                        let _ = self.cnc.counters().free(local_address.id());
+                    }
                     let _ = self.cnc.counters().free(entry.status.id());
                 }
             }

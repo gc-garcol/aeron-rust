@@ -143,6 +143,22 @@ impl RawClient {
         }
     }
 
+    /// Polls once and returns a message matching `pred` if one has arrived.
+    pub fn try_expect(&mut self, mut pred: impl FnMut(&Message) -> bool) -> Option<Message> {
+        let mut got = Vec::new();
+        let mut assembler = FragmentAssembler::new(|b: &[u8], _: &Header<'_>| {
+            if let Ok(m) = Message::decode(b) {
+                got.push(m);
+            }
+        });
+        self.response.poll(|b, h| assembler.on_fragment(b, h), 10);
+        drop(assembler);
+        self.pending
+            .extend(got.into_iter().filter(|m| !matches!(m, Message::Ping(_))));
+        let i = self.pending.iter().position(&mut pred)?;
+        Some(self.pending.remove(i))
+    }
+
     pub fn response(&mut self, correlation_id: i64) -> ControlResponse {
         match self.expect(
             |m| matches!(m, Message::ControlResponse(r) if r.correlation_id == correlation_id),

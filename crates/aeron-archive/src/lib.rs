@@ -12,6 +12,7 @@ pub mod control;
 pub mod mark_file;
 pub mod recording;
 pub mod replay;
+pub mod replication;
 pub mod segment;
 
 use aeron_agrona::{AgentRunner, SleepingIdleStrategy};

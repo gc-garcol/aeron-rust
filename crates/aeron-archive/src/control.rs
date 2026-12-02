@@ -43,6 +43,8 @@ pub const MAX_RECORDINGS: i64 = 8;
 pub const INVALID_EXTENSION: i64 = 9;
 /// `ArchiveException.UNKNOWN_REPLICATION`.
 pub const UNKNOWN_REPLICATION: i64 = 12;
+/// `ArchiveException.REPLICATION_CONNECTION_FAILURE`.
+pub const REPLICATION_CONNECTION_FAILURE: i64 = 14;
 /// `ArchiveException.EMPTY_RECORDING`.
 pub const EMPTY_RECORDING: i64 = 15;
 /// `ArchiveException.INVALID_POSITION`.

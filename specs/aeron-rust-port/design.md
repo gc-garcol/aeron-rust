@@ -137,6 +137,7 @@ Threading_Mode governs how `DC`, `SND`, `RCV` map to OS threads: DEDICATED gives
 ### aeron-archive / aeron-archive-client
 
 - **ArchiveConductor** (Req 17-21): handles the Archive_Control_Protocol, recording, replay, replication; manages the Catalog and Segment_Files.
+- **ReplicationSession** (Req 21): a non-blocking state machine inside the ArchiveConductor duty cycle that talks raw SBE to the source archive (it must not block the conductor, and `aeron-archive` does not depend on `aeron-archive-client`). As upstream, it extends a destination recording from a `control-mode=manual` subscription whose replay destination is the replication channel; live merge adds the live destination to the same subscription once the replay catches up, then removes the replay destination (MERGE signal). This requires two Media_Driver features: multi-destination subscriptions (`ADD_RCV_DESTINATION` / `REMOVE_RCV_DESTINATION`, one image fed by several transports) and local socket address counters (type 14, `rcv-local-sockaddr`) so a wildcard-port replication endpoint can be resolved.
 - **Catalog** (Req 18): header + `RecordingDescriptor` records with upstream-compatible layout.
 - **AeronArchive** (Req 20): synchronous client API (connect with AuthConnectRequest, start/stop/extend recording, replay, list, positions, truncate, purge, replicate).
 

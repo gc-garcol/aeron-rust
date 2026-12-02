@@ -273,6 +273,43 @@ impl Aeron {
         }
     }
 
+    fn receive_destination(
+        &self,
+        subscription: &Subscription,
+        channel: &str,
+        msg_type_id: i32,
+    ) -> AeronResult<()> {
+        let mut conductor = lock(&self.conductor);
+        let correlation_id = conductor.next_correlation_id();
+        let msg = DestinationMessage {
+            client_id: self.client_id,
+            correlation_id,
+            registration_correlation_id: subscription.registration_id(),
+            channel,
+        };
+        Self::await_response(&mut conductor, correlation_id, msg_type_id, &msg).map(|_| ())
+    }
+
+    /// Adds a receive destination to a `control-mode=manual` (multi-destination)
+    /// subscription (`Subscription.addDestination`).
+    pub fn add_receive_destination(
+        &self,
+        subscription: &Subscription,
+        channel: &str,
+    ) -> AeronResult<()> {
+        self.receive_destination(subscription, channel, event::ADD_RCV_DESTINATION)
+    }
+
+    /// Removes a receive destination from a multi-destination subscription
+    /// (`Subscription.removeDestination`).
+    pub fn remove_receive_destination(
+        &self,
+        subscription: &Subscription,
+        channel: &str,
+    ) -> AeronResult<()> {
+        self.receive_destination(subscription, channel, event::REMOVE_RCV_DESTINATION)
+    }
+
     /// Allocates a counter in the driver; returns `(registration_id, counter_id)`.
     pub fn add_counter(&self, type_id: i32, key: &[u8], label: &str) -> AeronResult<(i64, i32)> {
         let mut conductor = lock(&self.conductor);

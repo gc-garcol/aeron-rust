@@ -17,7 +17,8 @@ use crate::catalog::{Catalog, CatalogError, RecordingDescriptorEntry, NULL_VALUE
 use crate::context::{ArchiveContext, Authenticator};
 use crate::control::{
     ControlSession, ACTIVE_RECORDING, ACTIVE_SUBSCRIPTION, EMPTY_RECORDING, GENERIC_ERROR,
-    INVALID_EXTENSION, INVALID_POSITION, MAX_REPLAYS, UNKNOWN_RECORDING, UNKNOWN_SUBSCRIPTION,
+    INVALID_EXTENSION, INVALID_POSITION, MAX_REPLAYS, UNKNOWN_RECORDING, UNKNOWN_REPLICATION,
+    UNKNOWN_SUBSCRIPTION,
 };
 use crate::mark_file::ArchiveMarkFile;
 use crate::recording::{
@@ -25,6 +26,10 @@ use crate::recording::{
     RecordingTarget,
 };
 use crate::replay::{LimitValue, ReplayEvent, ReplayLimit, ReplayParams, ReplaySession};
+use crate::replication::{
+    open_source_archive, replace_endpoint_wildcard_port, ReplicationRequest, ReplicationSession,
+    State as ReplicationState,
+};
 use crate::segment::{segment_length_for, RecordingWriter};
 
 /// Errors starting an archive.
@@ -56,6 +61,7 @@ pub struct ArchiveConductor {
     pub(crate) recording_sessions: Vec<RecordingSession>,
     pub(crate) replay_sessions: Vec<ReplaySession>,
     replay_id: i64,
+    pub(crate) replication_sessions: Vec<ReplicationSession>,
     authenticator: Box<dyn Authenticator>,
     clock: SystemEpochClock,
     mark_deadline_ms: i64,
@@ -129,6 +135,7 @@ impl ArchiveConductor {
             recording_sessions: Vec::new(),
             replay_sessions: Vec::new(),
             replay_id: 1,
+            replication_sessions: Vec::new(),
             authenticator,
             clock,
             mark_deadline_ms: now_ms + 1_000,
@@ -685,10 +692,80 @@ impl ArchiveConductor {
         }
     }
 
-    /// Replay requests; replication is added by a later task.
+    /// Replay and replication requests.
     fn on_replay_operation(&mut self, message: Message) {
         let (control_session_id, correlation_id) = request_ids(&message);
         match message {
+            Message::ReplicateRequest(m) => self.on_replicate(ReplicateArgs {
+                control_session_id,
+                correlation_id,
+                src_recording_id: m.src_recording_id,
+                dst_recording_id: m.dst_recording_id,
+                stop_position: NULL_VALUE,
+                channel_tag_id: NULL_VALUE,
+                subscription_tag_id: NULL_VALUE,
+                src_control_stream_id: m.src_control_stream_id,
+                src_control_channel: m.src_control_channel,
+                live_destination: m.live_destination,
+                replication_channel: String::new(),
+                file_io_max_length: -1,
+                replication_session_id: -1,
+                encoded_credentials: Vec::new(),
+                src_response_channel: String::new(),
+            }),
+            Message::TaggedReplicateRequest(m) => self.on_replicate(ReplicateArgs {
+                control_session_id,
+                correlation_id,
+                src_recording_id: m.src_recording_id,
+                dst_recording_id: m.dst_recording_id,
+                stop_position: NULL_VALUE,
+                channel_tag_id: m.channel_tag_id,
+                subscription_tag_id: m.subscription_tag_id,
+                src_control_stream_id: m.src_control_stream_id,
+                src_control_channel: m.src_control_channel,
+                live_destination: m.live_destination,
+                replication_channel: String::new(),
+                file_io_max_length: -1,
+                replication_session_id: -1,
+                encoded_credentials: Vec::new(),
+                src_response_channel: String::new(),
+            }),
+            Message::ReplicateRequest2(m) => self.on_replicate(ReplicateArgs {
+                control_session_id,
+                correlation_id,
+                src_recording_id: m.src_recording_id,
+                dst_recording_id: m.dst_recording_id,
+                stop_position: m.stop_position,
+                channel_tag_id: m.channel_tag_id,
+                subscription_tag_id: m.subscription_tag_id,
+                src_control_stream_id: m.src_control_stream_id,
+                src_control_channel: m.src_control_channel,
+                live_destination: m.live_destination,
+                replication_channel: m.replication_channel,
+                file_io_max_length: m.file_io_max_length,
+                replication_session_id: m.replication_session_id,
+                encoded_credentials: m.encoded_credentials,
+                src_response_channel: m.src_response_channel,
+            }),
+            Message::StopReplicationRequest(m) => {
+                match self
+                    .replication_sessions
+                    .iter_mut()
+                    .find(|r| r.req.replication_id == m.replication_id)
+                {
+                    Some(r) => {
+                        r.aborted = true;
+                        self.with_session(control_session_id, |s| s.send_ok(correlation_id, 0));
+                    }
+                    None => self.with_session(control_session_id, |s| {
+                        s.send_error(
+                            correlation_id,
+                            UNKNOWN_REPLICATION,
+                            &format!("unknown replication id {}", m.replication_id),
+                        )
+                    }),
+                }
+            }
             Message::ReplayRequest(m) => self.on_start_replay(ReplayRequestArgs {
                 control_session_id,
                 correlation_id,
@@ -736,6 +813,691 @@ impl ArchiveConductor {
                 )
             }),
         }
+    }
+
+    /// Validates a replicate request and starts a replication session (`replicate`, Req 21.1).
+    fn on_replicate(&mut self, a: ReplicateArgs) {
+        let (cs, corr) = (a.control_session_id, a.correlation_id);
+        let mut dst_descriptor = None;
+        if a.dst_recording_id != NULL_VALUE {
+            match self.catalog.descriptor(a.dst_recording_id) {
+                Err(_) => {
+                    return self.with_session(cs, |s| {
+                        s.send_error(
+                            corr,
+                            UNKNOWN_RECORDING,
+                            &format!("unknown destination recording id {}", a.dst_recording_id),
+                        )
+                    })
+                }
+                Ok(d) => {
+                    if d.stop_position == NULL_VALUE
+                        || self.active_position(a.dst_recording_id).is_some()
+                    {
+                        return self.with_session(cs, |s| {
+                            s.send_error(
+                                corr,
+                                ACTIVE_RECORDING,
+                                &format!(
+                                    "cannot replicate to active recording {}",
+                                    a.dst_recording_id
+                                ),
+                            )
+                        });
+                    }
+                    dst_descriptor = Some(d);
+                }
+            }
+        }
+        let replication_channel = if a.replication_channel.is_empty() {
+            self.ctx.replication_channel.clone()
+        } else {
+            a.replication_channel
+        };
+        let response_channel = if a.src_response_channel.is_empty() {
+            self.ctx.replication_response_channel.clone()
+        } else {
+            a.src_response_channel
+        };
+        let replication_id = self.aeron.next_correlation_id();
+        let req = ReplicationRequest {
+            replication_id,
+            control_session_id: cs,
+            src_recording_id: a.src_recording_id,
+            dst_recording_id: a.dst_recording_id,
+            stop_position: a.stop_position,
+            src_control_stream_id: a.src_control_stream_id,
+            src_control_channel: a.src_control_channel,
+            live_destination: (!a.live_destination.is_empty()).then_some(a.live_destination),
+            replication_channel,
+            response_channel,
+            response_stream_id: self.ctx.replication_response_stream_id,
+            file_io_max_length: a.file_io_max_length,
+            replication_session_id: a.replication_session_id,
+            encoded_credentials: a.encoded_credentials,
+            channel_tag_id: a.channel_tag_id,
+            subscription_tag_id: a.subscription_tag_id,
+            dst_descriptor,
+        };
+        let now_ms = self.now_ms();
+        self.replication_sessions.push(ReplicationSession::new(
+            req,
+            now_ms,
+            self.ctx.connect_timeout_ms,
+        ));
+        self.with_session(cs, |s| s.send_ok(corr, replication_id));
+    }
+
+    /// Sends a replication signal (`ReplicationSession.signal`).
+    fn replication_signal(
+        &mut self,
+        r: &ReplicationSession,
+        position: i64,
+        signal: RecordingSignal,
+    ) {
+        let subscription_id = r.recording_subscription_id.unwrap_or(NULL_VALUE);
+        let (cs, corr, dst) = (
+            r.req.control_session_id,
+            r.req.replication_id,
+            r.dst_recording_id,
+        );
+        self.with_session(cs, |s| {
+            s.send_signal(corr, dst, subscription_id, position, signal)
+        });
+    }
+
+    /// Runs replication sessions (Req 21.1-21.4).
+    fn do_replications(&mut self, now_ms: i64) -> usize {
+        if self.replication_sessions.is_empty() {
+            return 0;
+        }
+        let mut sessions = std::mem::take(&mut self.replication_sessions);
+        let mut work = 0;
+        for r in &mut sessions {
+            if r.is_done() {
+                continue;
+            }
+            if r.aborted {
+                r.state = ReplicationState::Done;
+            } else {
+                let recording_closed = r.recording_subscription_id.is_some_and(|id| {
+                    !self
+                        .recording_subscriptions
+                        .iter()
+                        .any(|s| s.subscription_id == id)
+                }) && !matches!(r.state, ReplicationState::Replicate);
+                if recording_closed && !r.merged {
+                    r.state = ReplicationState::Done;
+                } else {
+                    match self.step_replication(r, now_ms) {
+                        Ok(w) => work += w,
+                        Err((code, message)) => {
+                            r.error = Some((code, message));
+                            r.state = ReplicationState::Done;
+                        }
+                    }
+                }
+            }
+            if r.is_done() {
+                self.close_replication(r);
+                work += 1;
+            }
+        }
+        sessions.retain(|r| !r.is_done());
+        sessions.append(&mut self.replication_sessions);
+        self.replication_sessions = sessions;
+        work
+    }
+
+    /// Releases a finished replication (`ReplicationSession.close`).
+    fn close_replication(&mut self, r: &mut ReplicationSession) {
+        if let Some((code, message)) = r.error.take() {
+            let (cs, corr) = (r.req.control_session_id, r.req.replication_id);
+            self.with_session(cs, |s| s.send_error(corr, code, &message));
+        }
+        if !r.merged {
+            if let Some(id) = r.recording_subscription_id {
+                self.recording_subscriptions
+                    .retain(|s| s.subscription_id != id);
+            }
+        }
+        if let Some(src) = r.src.as_mut() {
+            if r.src_replay_session_id != NULL_VALUE {
+                let request = Message::StopReplayRequest(aeron_sbe::archive::StopReplayRequest {
+                    control_session_id: src.control_session_id,
+                    correlation_id: self.aeron.next_correlation_id(),
+                    replay_session_id: r.src_replay_session_id,
+                });
+                let _ = src.offer(&request);
+            }
+            src.close();
+        }
+        r.src = None;
+        self.replication_signal(r, NULL_VALUE, RecordingSignal::ReplicateEnd);
+    }
+
+    /// One step of a replication's state machine; errors end it with an error response.
+    fn step_replication(
+        &mut self,
+        r: &mut ReplicationSession,
+        now_ms: i64,
+    ) -> Result<usize, (i64, String)> {
+        use aeron_sbe::archive::{
+            AuthConnectRequest, ChallengeResponse, ControlResponseCode, ListRecordingRequest,
+            RecordingPositionRequest, ReplayRequest,
+        };
+        let timeout = self.ctx.connect_timeout_ms;
+        let timed_out = |r: &ReplicationSession, what: &str| -> Result<usize, (i64, String)> {
+            if now_ms >= r.deadline_ms {
+                Err((GENERIC_ERROR, format!("replication timeout: {what}")))
+            } else {
+                Ok(0)
+            }
+        };
+        if let Some(src) = r.src.as_mut() {
+            src.poll();
+        }
+        match r.state {
+            ReplicationState::Connect => {
+                if r.src.is_none() {
+                    let src = open_source_archive(&self.aeron, &r.req)
+                        .map_err(|e| (crate::control::REPLICATION_CONNECTION_FAILURE, e))?;
+                    r.src = Some(src);
+                    return Ok(1);
+                }
+                let src = r.src.as_mut().expect("source archive open");
+                if src.response_channel.is_none() {
+                    let channel = &r.req.response_channel;
+                    let needs_port = ChannelUri::parse(channel)
+                        .ok()
+                        .and_then(|u| u.get("endpoint").map(|e| e.ends_with(":0")))
+                        .unwrap_or(false);
+                    if needs_port {
+                        match src.response.resolved_endpoint() {
+                            Some(resolved) => {
+                                src.response_channel = Some(
+                                    replace_endpoint_wildcard_port(channel, &resolved)
+                                        .map_err(|e| (GENERIC_ERROR, e))?,
+                                )
+                            }
+                            None => return timed_out(r, "resolve replication response channel"),
+                        }
+                    } else {
+                        src.response_channel = Some(channel.clone());
+                    }
+                }
+                if !src.request.is_connected() {
+                    return if now_ms >= r.deadline_ms {
+                        Err((
+                            crate::control::REPLICATION_CONNECTION_FAILURE,
+                            format!(
+                                "Replication connection failed: no connection to source archive control channel={} streamId={}",
+                                r.req.src_control_channel, r.req.src_control_stream_id
+                            ),
+                        ))
+                    } else {
+                        Ok(0)
+                    };
+                }
+                let correlation_id = self.aeron.next_correlation_id();
+                let message = Message::AuthConnectRequest(AuthConnectRequest {
+                    correlation_id,
+                    response_stream_id: r.req.response_stream_id,
+                    version: crate::context::PROTOCOL_SEMANTIC_VERSION,
+                    response_channel: src.response_channel.clone().expect("resolved"),
+                    encoded_credentials: r.req.encoded_credentials.clone(),
+                    client_info: format!("replicationId={}", r.req.replication_id),
+                });
+                if src.offer(&message) {
+                    r.track_action(correlation_id, now_ms, timeout);
+                    r.state = ReplicationState::AwaitConnectResponse;
+                    return Ok(1);
+                }
+                timed_out(r, "send connect request")
+            }
+            ReplicationState::AwaitConnectResponse => {
+                let corr = r.active_correlation_id;
+                let src = r.src.as_mut().expect("source archive open");
+                match src.take(|m| match m {
+                    Message::ControlResponse(c) => c.correlation_id == corr,
+                    Message::Challenge(c) => c.correlation_id == corr,
+                    _ => false,
+                }) {
+                    Some(Message::ControlResponse(c)) if c.code == ControlResponseCode::Ok => {
+                        src.control_session_id = c.control_session_id;
+                        r.active_correlation_id = NULL_VALUE;
+                        r.state = ReplicationState::ReplicateDescriptor;
+                        Ok(1)
+                    }
+                    Some(Message::ControlResponse(c)) => Err((
+                        crate::control::REPLICATION_CONNECTION_FAILURE,
+                        format!("Replication connection failed={}", c.error_message),
+                    )),
+                    Some(Message::Challenge(c)) => {
+                        src.control_session_id = c.control_session_id;
+                        let answer = Message::ChallengeResponse(ChallengeResponse {
+                            control_session_id: c.control_session_id,
+                            correlation_id: corr,
+                            encoded_credentials: r.req.encoded_credentials.clone(),
+                        });
+                        let _ = src.offer(&answer);
+                        Ok(1)
+                    }
+                    _ => {
+                        if now_ms >= r.deadline_ms {
+                            Err((
+                                crate::control::REPLICATION_CONNECTION_FAILURE,
+                                "Replication connection failed: connect response timeout".into(),
+                            ))
+                        } else {
+                            Ok(0)
+                        }
+                    }
+                }
+            }
+            ReplicationState::ReplicateDescriptor => {
+                let src = r.src.as_mut().expect("source archive open");
+                if r.active_correlation_id == NULL_VALUE {
+                    let correlation_id = self.aeron.next_correlation_id();
+                    let message = Message::ListRecordingRequest(ListRecordingRequest {
+                        control_session_id: src.control_session_id,
+                        correlation_id,
+                        recording_id: r.req.src_recording_id,
+                    });
+                    if src.offer(&message) {
+                        r.track_action(correlation_id, now_ms, timeout);
+                        return Ok(1);
+                    }
+                    return timed_out(r, "failed to list remote recording descriptor");
+                }
+                let corr = r.active_correlation_id;
+                match src.take(|m| match m {
+                    Message::RecordingDescriptor(d) => d.correlation_id == corr,
+                    Message::ControlResponse(c) => c.correlation_id == corr,
+                    _ => false,
+                }) {
+                    Some(Message::RecordingDescriptor(d)) => {
+                        r.active_correlation_id = NULL_VALUE;
+                        self.on_source_descriptor(r, d)?;
+                        Ok(1)
+                    }
+                    Some(Message::ControlResponse(c))
+                        if c.code == ControlResponseCode::RecordingUnknown =>
+                    {
+                        Err((
+                            UNKNOWN_RECORDING,
+                            format!("unknown src recording id {}", r.req.src_recording_id),
+                        ))
+                    }
+                    Some(Message::ControlResponse(c)) => Err((c.relevant_id, c.error_message)),
+                    _ => timed_out(r, "failed to fetch remote recording descriptor"),
+                }
+            }
+            ReplicationState::SrcRecordingPosition | ReplicationState::AttemptLiveJoin => {
+                let src = r.src.as_mut().expect("source archive open");
+                if r.active_correlation_id == NULL_VALUE {
+                    let correlation_id = self.aeron.next_correlation_id();
+                    let message = Message::RecordingPositionRequest(RecordingPositionRequest {
+                        control_session_id: src.control_session_id,
+                        correlation_id,
+                        recording_id: r.req.src_recording_id,
+                    });
+                    if src.offer(&message) {
+                        r.track_action(correlation_id, now_ms, timeout);
+                        return Ok(1);
+                    }
+                    return timed_out(r, "failed to send recording position request");
+                }
+                let corr = r.active_correlation_id;
+                let response = src
+                    .take(|m| matches!(m, Message::ControlResponse(c) if c.correlation_id == corr));
+                let Some(Message::ControlResponse(c)) = response else {
+                    if r.state == ReplicationState::AttemptLiveJoin {
+                        if r.image.as_ref().is_some_and(|i| i.is_closed()) {
+                            return Err((
+                                GENERIC_ERROR,
+                                "replication image closed unexpectedly".into(),
+                            ));
+                        }
+                        if now_ms >= r.deadline_ms {
+                            r.retry_attempts -= 1;
+                            if r.retry_attempts == 0 {
+                                return Err((
+                                    GENERIC_ERROR,
+                                    "replication timeout: failed to get recording position".into(),
+                                ));
+                            }
+                            r.active_correlation_id = NULL_VALUE;
+                        }
+                        return Ok(0);
+                    }
+                    return timed_out(r, "failed to get recording position");
+                };
+                if c.code != ControlResponseCode::Ok {
+                    return Err((c.relevant_id, c.error_message));
+                }
+                r.active_correlation_id = NULL_VALUE;
+                r.src_recording_position = c.relevant_id;
+                if r.src_recording_position == NULL_VALUE && r.req.live_destination.is_some() {
+                    return Err((
+                        GENERIC_ERROR,
+                        "cannot live merge without active source recording".into(),
+                    ));
+                }
+                if r.state == ReplicationState::SrcRecordingPosition {
+                    r.state = ReplicationState::Extend;
+                    return Ok(1);
+                }
+                r.retry_attempts = crate::replication::RETRY_ATTEMPTS;
+                let position = r.image.as_ref().map(|i| i.position()).unwrap_or(0);
+                if r.should_add_live_destination(position) {
+                    let live = r.req.live_destination.clone().expect("live replication");
+                    self.add_recording_destination(r, &live)?;
+                    r.is_live_added = true;
+                } else if r.should_stop_replay(position) {
+                    if let Some(replay) = r.replay_destination.take() {
+                        self.remove_recording_destination(r, &replay);
+                    }
+                    r.merged = true;
+                    self.replication_signal(r, position, RecordingSignal::Merge);
+                    r.state = ReplicationState::Done;
+                }
+                Ok(1)
+            }
+            ReplicationState::Extend => {
+                self.extend_for_replication(r)?;
+                r.state = ReplicationState::Replay;
+                r.deadline_ms = now_ms + timeout;
+                Ok(1)
+            }
+            ReplicationState::Replay => {
+                if r.active_correlation_id == NULL_VALUE {
+                    let resolved = self.recording_resolved_endpoint(r);
+                    let Some(resolved) = resolved else {
+                        return timed_out(r, "failed to resolve subscription endpoint");
+                    };
+                    let mut channel =
+                        replace_endpoint_wildcard_port(&r.req.replication_channel, &resolved)
+                            .map_err(|e| (GENERIC_ERROR, e))?;
+                    let mut uri =
+                        ChannelUri::parse(&channel).map_err(|e| (GENERIC_ERROR, e.to_string()))?;
+                    if r.req.live_destination.is_some() {
+                        uri.put("linger", "0");
+                        uri.put("eos", "false");
+                    }
+                    uri.put("session-id", r.replay_session_id.to_string());
+                    channel = uri.to_string();
+                    let length = if r.req.stop_position == NULL_VALUE {
+                        NULL_VALUE
+                    } else {
+                        r.req.stop_position - r.replay_position
+                    };
+                    let correlation_id = self.aeron.next_correlation_id();
+                    let src = r.src.as_mut().expect("source archive open");
+                    let message = Message::ReplayRequest(ReplayRequest {
+                        control_session_id: src.control_session_id,
+                        correlation_id,
+                        recording_id: r.req.src_recording_id,
+                        position: r.replay_position,
+                        length,
+                        replay_stream_id: r.replay_stream_id,
+                        file_io_max_length: r.req.file_io_max_length,
+                        replay_token: NULL_VALUE,
+                        replay_channel: channel,
+                    });
+                    if src.offer(&message) {
+                        r.track_action(correlation_id, now_ms, timeout);
+                        return Ok(1);
+                    }
+                    return timed_out(r, "failed to send replay request");
+                }
+                let corr = r.active_correlation_id;
+                let src = r.src.as_mut().expect("source archive open");
+                match src
+                    .take(|m| matches!(m, Message::ControlResponse(c) if c.correlation_id == corr))
+                {
+                    Some(Message::ControlResponse(c)) if c.code == ControlResponseCode::Ok => {
+                        r.active_correlation_id = NULL_VALUE;
+                        r.src_replay_session_id = c.relevant_id;
+                        r.state = ReplicationState::AwaitImage;
+                        r.deadline_ms = now_ms + timeout;
+                        Ok(1)
+                    }
+                    Some(Message::ControlResponse(c)) => Err((c.relevant_id, c.error_message)),
+                    _ => timed_out(r, "failed get acknowledgement of replay request"),
+                }
+            }
+            ReplicationState::AwaitImage => {
+                let session_id = r.src_replay_session_id as i32;
+                let image = r.recording_subscription_id.and_then(|id| {
+                    self.recording_subscriptions
+                        .iter()
+                        .find(|s| s.subscription_id == id)
+                        .and_then(|s| s.subscription.image_by_session_id(session_id))
+                });
+                match image {
+                    Some(image) => {
+                        r.image = Some(image);
+                        r.state = if r.req.live_destination.is_some() {
+                            ReplicationState::Catchup
+                        } else {
+                            ReplicationState::Replicate
+                        };
+                        Ok(1)
+                    }
+                    None => timed_out(r, "failed get replay image"),
+                }
+            }
+            ReplicationState::Replicate => {
+                let image = r.image.as_ref().expect("replication image");
+                let position = image.position();
+                let is_synced =
+                    r.src_stop_position != NULL_VALUE && position >= r.src_stop_position;
+                if is_synced
+                    || (r.req.stop_position != NULL_VALUE && position >= r.req.stop_position)
+                    || image.is_end_of_stream()
+                    || image.is_closed()
+                {
+                    if is_synced {
+                        self.replication_signal(r, position, RecordingSignal::Sync);
+                    }
+                    r.src_replay_session_id = NULL_VALUE;
+                    r.state = ReplicationState::Done;
+                    return Ok(1);
+                }
+                Ok(0)
+            }
+            ReplicationState::Catchup => {
+                let image = r.image.as_ref().expect("replication image");
+                if image.position() >= r.src_recording_position {
+                    r.state = ReplicationState::AttemptLiveJoin;
+                    r.active_correlation_id = NULL_VALUE;
+                    return Ok(1);
+                }
+                if image.is_closed() {
+                    return Err((
+                        GENERIC_ERROR,
+                        "replication image closed unexpectedly".into(),
+                    ));
+                }
+                Ok(0)
+            }
+            ReplicationState::Done => Ok(0),
+        }
+    }
+
+    /// Handles the source descriptor (`onRecordingDescriptor`).
+    fn on_source_descriptor(
+        &mut self,
+        r: &mut ReplicationSession,
+        d: aeron_sbe::archive::RecordingDescriptor,
+    ) -> Result<(), (i64, String)> {
+        r.src_stop_position = d.stop_position;
+        r.replay_stream_id = d.stream_id;
+        r.replay_session_id =
+            if r.req.live_destination.is_none() && r.req.replication_session_id != -1 {
+                r.req.replication_session_id
+            } else {
+                d.session_id
+            };
+        if r.req.file_io_max_length != -1 && r.req.file_io_max_length < d.mtu_length {
+            return Err((
+                GENERIC_ERROR,
+                format!(
+                    "Replication fileIoMaxLength ({}) is less than than the recording mtuLength ({})",
+                    r.req.file_io_max_length, d.mtu_length
+                ),
+            ));
+        }
+        let now_ms = self.now_ms();
+        match &r.req.dst_descriptor {
+            None => {
+                r.replay_position = d.start_position;
+                r.dst_recording_id = self
+                    .catalog
+                    .add_new_recording(RecordingDescriptorEntry {
+                        recording_id: 0,
+                        start_timestamp: d.start_timestamp,
+                        stop_timestamp: d.start_timestamp,
+                        start_position: d.start_position,
+                        stop_position: d.start_position,
+                        initial_term_id: d.initial_term_id,
+                        segment_file_length: d.segment_file_length,
+                        term_buffer_length: d.term_buffer_length,
+                        mtu_length: d.mtu_length,
+                        session_id: d.session_id,
+                        stream_id: d.stream_id,
+                        stripped_channel: d.stripped_channel.clone(),
+                        original_channel: d.original_channel.clone(),
+                        source_identity: d.source_identity.clone(),
+                    })
+                    .map_err(|e| (GENERIC_ERROR, e.to_string()))?;
+                let _ = now_ms;
+                self.replication_signal(r, d.start_position, RecordingSignal::Replicate);
+            }
+            Some(dst) => {
+                if dst.stream_id != d.stream_id
+                    || dst.term_buffer_length != d.term_buffer_length
+                    || dst.initial_term_id != d.initial_term_id
+                    || dst.mtu_length != d.mtu_length
+                {
+                    return Err((
+                        INVALID_EXTENSION,
+                        format!(
+                            "destination recording {} does not match source recording {}",
+                            dst.recording_id, d.recording_id
+                        ),
+                    ));
+                }
+                r.replay_position = dst.stop_position;
+            }
+        }
+        if r.req.live_destination.is_some() {
+            if d.stop_position != NULL_VALUE {
+                return Err((
+                    GENERIC_ERROR,
+                    "cannot live merge without active source recording".into(),
+                ));
+            }
+            r.state = ReplicationState::SrcRecordingPosition;
+        } else {
+            r.state = ReplicationState::Extend;
+        }
+        let at_stop = r.src_stop_position != NULL_VALUE && r.replay_position == r.src_stop_position;
+        if d.start_position == d.stop_position || at_stop {
+            let position = if at_stop {
+                r.replay_position
+            } else {
+                d.stop_position
+            };
+            self.replication_signal(r, position, RecordingSignal::Sync);
+            r.state = ReplicationState::Done;
+        }
+        Ok(())
+    }
+
+    /// Adds the extend-recording subscription on the replication channel (`extend`).
+    fn extend_for_replication(&mut self, r: &mut ReplicationSession) -> Result<(), (i64, String)> {
+        let mut uri = ChannelUri::parse(&r.req.replication_channel)
+            .map_err(|e| (GENERIC_ERROR, e.to_string()))?;
+        let endpoint = uri.get("endpoint").map(str::to_string);
+        uri.put("rejoin", "false");
+        uri.put("session-id", r.replay_session_id.to_string());
+        let multi_destination = r.is_multi_destination();
+        if multi_destination {
+            uri.remove("endpoint");
+            if r.req.channel_tag_id != NULL_VALUE || r.req.subscription_tag_id != NULL_VALUE {
+                uri.put(
+                    "tags",
+                    format!("{},{}", r.req.channel_tag_id, r.req.subscription_tag_id),
+                );
+            }
+            uri.put("control-mode", "manual");
+        }
+        let channel = uri.to_string();
+        let subscription_id = self.extend_recording_subscription(
+            r.req.control_session_id,
+            r.req.replication_id,
+            r.dst_recording_id,
+            r.replay_stream_id,
+            SourceLocation::Remote,
+            true,
+            &channel,
+        )?;
+        r.recording_subscription_id = Some(subscription_id);
+        if multi_destination {
+            let destination =
+                match endpoint {
+                    Some(e) => format!("aeron:udp?endpoint={e}"),
+                    None => return Err((
+                        GENERIC_ERROR,
+                        "replication channel requires an endpoint for a live or tagged replication"
+                            .into(),
+                    )),
+                };
+            self.add_recording_destination(r, &destination)?;
+            r.replay_destination = Some(destination);
+        }
+        Ok(())
+    }
+
+    fn add_recording_destination(
+        &mut self,
+        r: &ReplicationSession,
+        destination: &str,
+    ) -> Result<(), (i64, String)> {
+        let id = r.recording_subscription_id;
+        let sub = self
+            .recording_subscriptions
+            .iter()
+            .find(|s| Some(s.subscription_id) == id)
+            .ok_or_else(|| (GENERIC_ERROR, "recording subscription closed".to_string()))?;
+        self.aeron
+            .add_receive_destination(&sub.subscription, destination)
+            .map_err(|e| (GENERIC_ERROR, format!("add destination {destination}: {e}")))
+    }
+
+    fn remove_recording_destination(&mut self, r: &ReplicationSession, destination: &str) {
+        let id = r.recording_subscription_id;
+        if let Some(sub) = self
+            .recording_subscriptions
+            .iter()
+            .find(|s| Some(s.subscription_id) == id)
+        {
+            let _ = self
+                .aeron
+                .remove_receive_destination(&sub.subscription, destination);
+        }
+    }
+
+    /// Bound address of the replication's replay transport.
+    fn recording_resolved_endpoint(&self, r: &ReplicationSession) -> Option<String> {
+        let id = r.recording_subscription_id?;
+        let sub = self
+            .recording_subscriptions
+            .iter()
+            .find(|s| s.subscription_id == id)?;
+        sub.subscription.local_socket_addresses().into_iter().next()
     }
 
     /// Validates a replay request and starts a replay session (`startReplay`, Req 19.1-19.4).
@@ -1185,6 +1947,34 @@ impl ArchiveConductor {
         channel: &str,
         target: RecordingTarget,
     ) {
+        let result = self.start_recording_subscription(
+            control_session_id,
+            correlation_id,
+            stream_id,
+            source_location,
+            auto_stop,
+            channel,
+            target,
+        );
+        self.with_session(control_session_id, |s| match result {
+            Ok(subscription_id) => s.send_ok(correlation_id, subscription_id),
+            Err((code, message)) => s.send_error(correlation_id, code, &message),
+        });
+    }
+
+    /// Adds a recording subscription; signals go to `control_session_id` with
+    /// `correlation_id`. Returns the subscription id or `(error code, message)`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_recording_subscription(
+        &mut self,
+        control_session_id: i64,
+        correlation_id: i64,
+        stream_id: i32,
+        source_location: SourceLocation,
+        auto_stop: bool,
+        channel: &str,
+        target: RecordingTarget,
+    ) -> Result<i64, (i64, String)> {
         if let Ok(uri) = ChannelUri::parse(channel) {
             let stripped = strip_channel(&uri);
             if self
@@ -1192,39 +1982,29 @@ impl ArchiveConductor {
                 .iter()
                 .any(|r| r.stream_id == stream_id && r.stripped_channel == stripped)
             {
-                self.with_session(control_session_id, |s| {
-                    s.send_error(
-                        correlation_id,
-                        ACTIVE_SUBSCRIPTION,
-                        &format!("recording exists for streamId={stream_id} channel={channel}"),
-                    )
-                });
-                return;
+                return Err((
+                    ACTIVE_SUBSCRIPTION,
+                    format!("recording exists for streamId={stream_id} channel={channel}"),
+                ));
             }
         }
-        match self.subscribe_for_recording(channel, stream_id, source_location) {
-            Ok((subscription, stripped)) => {
-                let subscription_id = subscription.registration_id();
-                self.recording_subscriptions.push(RecordingSubscription {
-                    subscription_id,
-                    subscription,
-                    stream_id,
-                    stripped_channel: stripped,
-                    original_channel: channel.to_string(),
-                    control_session_id,
-                    correlation_id,
-                    auto_stop,
-                    target,
-                    seen_images: Vec::new(),
-                });
-                self.with_session(control_session_id, |s| {
-                    s.send_ok(correlation_id, subscription_id)
-                });
-            }
-            Err(e) => self.with_session(control_session_id, |s| {
-                s.send_error(correlation_id, GENERIC_ERROR, &e)
-            }),
-        }
+        let (subscription, stripped) = self
+            .subscribe_for_recording(channel, stream_id, source_location)
+            .map_err(|e| (GENERIC_ERROR, e))?;
+        let subscription_id = subscription.registration_id();
+        self.recording_subscriptions.push(RecordingSubscription {
+            subscription_id,
+            subscription,
+            stream_id,
+            stripped_channel: stripped,
+            original_channel: channel.to_string(),
+            control_session_id,
+            correlation_id,
+            auto_stop,
+            target,
+            seen_images: Vec::new(),
+        });
+        Ok(subscription_id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1238,25 +2018,46 @@ impl ArchiveConductor {
         auto_stop: bool,
         channel: &str,
     ) {
-        let error = match self.catalog.descriptor(recording_id) {
-            Err(_) => Some((UNKNOWN_RECORDING, format!("unknown recording id: {recording_id}"))),
-            Ok(d) if d.stream_id != stream_id => Some((
+        let result = self.extend_recording_subscription(
+            control_session_id,
+            correlation_id,
+            recording_id,
+            stream_id,
+            source_location,
+            auto_stop,
+            channel,
+        );
+        self.with_session(control_session_id, |s| match result {
+            Ok(subscription_id) => s.send_ok(correlation_id, subscription_id),
+            Err((code, message)) => s.send_error(correlation_id, code, &message),
+        });
+    }
+
+    /// Validates and adds a subscription extending `recording_id` (`extendRecording`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn extend_recording_subscription(
+        &mut self,
+        control_session_id: i64,
+        correlation_id: i64,
+        recording_id: i64,
+        stream_id: i32,
+        source_location: SourceLocation,
+        auto_stop: bool,
+        channel: &str,
+    ) -> Result<i64, (i64, String)> {
+        match self.catalog.descriptor(recording_id) {
+            Err(_) => return Err((UNKNOWN_RECORDING, format!("unknown recording id: {recording_id}"))),
+            Ok(d) if d.stream_id != stream_id => return Err((
                 INVALID_EXTENSION,
                 format!("cannot extend recording {recording_id} with streamId={stream_id} for existing streamId={}", d.stream_id),
             )),
-            Ok(_) if self.active_position(recording_id).is_some() => Some((
+            Ok(_) if self.active_position(recording_id).is_some() => return Err((
                 ACTIVE_RECORDING,
                 format!("cannot extend active recording {recording_id}"),
             )),
-            Ok(_) => None,
-        };
-        if let Some((relevant_id, message)) = error {
-            self.with_session(control_session_id, |s| {
-                s.send_error(correlation_id, relevant_id, &message)
-            });
-            return;
+            Ok(_) => {}
         }
-        self.on_start_recording(
+        self.start_recording_subscription(
             control_session_id,
             correlation_id,
             stream_id,
@@ -1264,7 +2065,7 @@ impl ArchiveConductor {
             auto_stop,
             channel,
             RecordingTarget::Extend(recording_id),
-        );
+        )
     }
 
     /// Starts recording sessions for new images of recording subscriptions (Req 17.1, 17.4).
@@ -1478,6 +2279,7 @@ impl ArchiveConductor {
         work += self.check_new_images(now_ms);
         work += self.do_recordings(now_ms);
         work += self.do_replays(now_ms);
+        work += self.do_replications(now_ms);
         work += self.do_sessions(now_ms);
         if now_ms >= self.mark_deadline_ms {
             self.mark_deadline_ms = now_ms + 1_000;
@@ -1495,6 +2297,11 @@ impl ArchiveConductor {
             self.finish_session(session, now_ms);
         }
         self.recording_subscriptions.clear();
+        let mut replications = std::mem::take(&mut self.replication_sessions);
+        for r in &mut replications {
+            r.state = ReplicationState::Done;
+            self.close_replication(r);
+        }
         for replay in &mut self.replay_sessions {
             replay.close();
         }
@@ -1513,6 +2320,25 @@ impl ArchiveConductor {
 const REPLAY_ALL_AND_FOLLOW: i64 = NULL_VALUE;
 /// `AeronArchive.REPLAY_ALL_AND_STOP`.
 const REPLAY_ALL_AND_STOP: i64 = -2;
+
+/// Fields of the replicate request variants.
+struct ReplicateArgs {
+    control_session_id: i64,
+    correlation_id: i64,
+    src_recording_id: i64,
+    dst_recording_id: i64,
+    stop_position: i64,
+    channel_tag_id: i64,
+    subscription_tag_id: i64,
+    src_control_stream_id: i32,
+    src_control_channel: String,
+    live_destination: String,
+    replication_channel: String,
+    file_io_max_length: i32,
+    replication_session_id: i32,
+    encoded_credentials: Vec<u8>,
+    src_response_channel: String,
+}
 
 /// Fields shared by ReplayRequest and BoundedReplayRequest.
 struct ReplayRequestArgs {

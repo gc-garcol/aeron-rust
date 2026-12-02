@@ -59,55 +59,29 @@ struct PendingSetup {
     deadline_ns: i64,
 }
 
-/// A UDP transport receiving for one or more subscriptions.
+/// Destination id of the single transport of a non-MDS endpoint.
+pub const DEFAULT_DESTINATION_ID: i64 = 0;
+
+/// One socket of a receive channel endpoint (`ReceiveDestinationTransport`).
 #[derive(Debug)]
-pub struct ReceiveChannelEndpoint {
+pub struct ReceiveDestination {
+    /// Registration id of the add-destination command, or [`DEFAULT_DESTINATION_ID`].
     pub id: i64,
     transport: UdpTransport,
     channel: UdpChannel,
-    receiver_id: i64,
-    group_tag: Option<i64>,
-    subscriptions: Vec<(i32, i32)>,
-    pending_elicits: Vec<PendingSetup>,
-    pending_images: Vec<PendingSetup>,
-    next_control_elicit_ns: i64,
 }
 
-impl ReceiveChannelEndpoint {
-    pub fn new(id: i64, transport: UdpTransport, channel: UdpChannel, receiver_id: i64) -> Self {
-        let group_tag = channel
-            .uri()
-            .get(aeron_protocol::uri::param::GROUP_TAG)
-            .and_then(|v| v.trim().parse::<i64>().ok());
+impl ReceiveDestination {
+    pub fn new(id: i64, transport: UdpTransport, channel: UdpChannel) -> Self {
         Self {
             id,
             transport,
             channel,
-            receiver_id,
-            group_tag,
-            subscriptions: Vec::new(),
-            pending_elicits: Vec::new(),
-            pending_images: Vec::new(),
-            next_control_elicit_ns: 0,
         }
     }
 
-    pub fn local_addr(&self) -> SocketAddr {
-        self.transport.local_addr()
-    }
-
-    pub fn channel(&self) -> &UdpChannel {
-        &self.channel
-    }
-
-    fn is_subscribed(&self, stream_id: i32) -> bool {
-        self.subscriptions
-            .iter()
-            .any(|(s, n)| *s == stream_id && *n > 0)
-    }
-
     /// Where status messages and NAKs go for an image whose datagrams come from `src`.
-    pub fn control_address_for(&self, src: SocketAddr) -> SocketAddr {
+    fn control_address_for(&self, src: SocketAddr) -> SocketAddr {
         if self.channel.is_multicast() || self.channel.has_explicit_control() {
             self.channel.remote_control().unwrap_or(src)
         } else {
@@ -120,9 +94,70 @@ impl ReceiveChannelEndpoint {
             counters.errors.increment();
         }
     }
+}
+
+/// UDP transports receiving for one or more subscriptions: one for a normal channel, any
+/// number for a multi-destination (`control-mode=manual`) subscription.
+#[derive(Debug)]
+pub struct ReceiveChannelEndpoint {
+    pub id: i64,
+    destinations: Vec<ReceiveDestination>,
+    channel: UdpChannel,
+    receiver_id: i64,
+    group_tag: Option<i64>,
+    subscriptions: Vec<(i32, i32)>,
+    pending_elicits: Vec<PendingSetup>,
+    pending_images: Vec<PendingSetup>,
+    next_control_elicit_ns: i64,
+}
+
+impl ReceiveChannelEndpoint {
+    pub fn new(id: i64, transport: UdpTransport, channel: UdpChannel, receiver_id: i64) -> Self {
+        let mut endpoint = Self::new_multi_destination(id, channel.clone(), receiver_id);
+        endpoint.destinations.push(ReceiveDestination::new(
+            DEFAULT_DESTINATION_ID,
+            transport,
+            channel,
+        ));
+        endpoint
+    }
+
+    /// An MDS endpoint; destinations are added with [`ReceiverCommand::AddDestination`].
+    pub fn new_multi_destination(id: i64, channel: UdpChannel, receiver_id: i64) -> Self {
+        let group_tag = channel
+            .uri()
+            .get(aeron_protocol::uri::param::GROUP_TAG)
+            .and_then(|v| v.trim().parse::<i64>().ok());
+        Self {
+            id,
+            destinations: Vec::new(),
+            channel,
+            receiver_id,
+            group_tag,
+            subscriptions: Vec::new(),
+            pending_elicits: Vec::new(),
+            pending_images: Vec::new(),
+            next_control_elicit_ns: 0,
+        }
+    }
+
+    pub fn channel(&self) -> &UdpChannel {
+        &self.channel
+    }
+
+    fn destination(&self, id: i64) -> Option<&ReceiveDestination> {
+        self.destinations.iter().find(|d| d.id == id)
+    }
+
+    fn is_subscribed(&self, stream_id: i32) -> bool {
+        self.subscriptions
+            .iter()
+            .any(|(s, n)| *s == stream_id && *n > 0)
+    }
 
     fn send_setup_eliciting_sm(
         &self,
+        destination: &ReceiveDestination,
         to: SocketAddr,
         session_id: i32,
         stream_id: i32,
@@ -140,7 +175,7 @@ impl ReceiveChannelEndpoint {
             self.receiver_id,
             self.group_tag,
         );
-        self.send(&b[..n], to, counters);
+        destination.send(&b[..n], to, counters);
         counters.image.status_messages_sent.increment();
     }
 
@@ -189,15 +224,32 @@ impl ReceiveChannelEndpoint {
 pub enum ReceiverCommand {
     AddEndpoint(Box<ReceiveChannelEndpoint>),
     RemoveEndpoint(i64),
-    AddSubscription { endpoint_id: i64, stream_id: i32 },
-    RemoveSubscription { endpoint_id: i64, stream_id: i32 },
+    AddSubscription {
+        endpoint_id: i64,
+        stream_id: i32,
+    },
+    RemoveSubscription {
+        endpoint_id: i64,
+        stream_id: i32,
+    },
     AddImage(Box<ReceiverImage>),
+    /// Adds a transport to an MDS endpoint (`ADD_RCV_DESTINATION`).
+    AddDestination {
+        endpoint_id: i64,
+        destination: Box<ReceiveDestination>,
+    },
+    /// Removes a transport from an MDS endpoint (`REMOVE_RCV_DESTINATION`).
+    RemoveDestination {
+        endpoint_id: i64,
+        destination_id: i64,
+    },
 }
 
 /// Request to create an image after a SETUP (`DriverConductorProxy.createPublicationImage`).
 #[derive(Debug, Clone)]
 pub struct CreateImageRequest {
     pub endpoint_id: i64,
+    pub destination_id: i64,
     pub session_id: i32,
     pub stream_id: i32,
     pub initial_term_id: i32,
@@ -315,6 +367,28 @@ impl Receiver {
                         });
                     }
                 }
+                ReceiverCommand::AddDestination {
+                    endpoint_id,
+                    destination,
+                } => {
+                    if let Some(e) = self.endpoints.iter_mut().find(|e| e.id == endpoint_id) {
+                        e.destinations.push(*destination);
+                        e.next_control_elicit_ns = 0;
+                    }
+                }
+                ReceiverCommand::RemoveDestination {
+                    endpoint_id,
+                    destination_id,
+                } => {
+                    if let Some(e) = self.endpoints.iter_mut().find(|e| e.id == endpoint_id) {
+                        e.destinations.retain(|d| d.id != destination_id);
+                    }
+                    for image in &mut self.images {
+                        if image.endpoint_id == endpoint_id {
+                            image.retain_controls(0, |d| d != destination_id);
+                        }
+                    }
+                }
                 ReceiverCommand::AddImage(image) => {
                     if let Some(e) = self
                         .endpoints
@@ -337,27 +411,36 @@ impl Receiver {
     fn poll_endpoints(&mut self, now_ns: i64) -> usize {
         let mut work = 0;
         for endpoint_index in 0..self.endpoints.len() {
-            for _ in 0..RECEIVE_BATCH {
-                let received = self.endpoints[endpoint_index]
-                    .transport
-                    .recv_from(&mut self.buffer);
-                let (length, src) = match received {
-                    Ok(Some(r)) => r,
-                    Ok(None) => break,
-                    Err(_) => {
-                        self.counters.errors.increment();
-                        break;
-                    }
-                };
-                self.counters.bytes_received.get_and_add(length as i64);
-                work += 1;
-                self.on_datagram(endpoint_index, length, src, now_ns);
+            for destination_index in 0..self.endpoints[endpoint_index].destinations.len() {
+                for _ in 0..RECEIVE_BATCH {
+                    let received = self.endpoints[endpoint_index].destinations[destination_index]
+                        .transport
+                        .recv_from(&mut self.buffer);
+                    let (length, src) = match received {
+                        Ok(Some(r)) => r,
+                        Ok(None) => break,
+                        Err(_) => {
+                            self.counters.errors.increment();
+                            break;
+                        }
+                    };
+                    self.counters.bytes_received.get_and_add(length as i64);
+                    work += 1;
+                    self.on_datagram(endpoint_index, destination_index, length, src, now_ns);
+                }
             }
         }
         work
     }
 
-    fn on_datagram(&mut self, endpoint_index: usize, length: usize, src: SocketAddr, now_ns: i64) {
+    fn on_datagram(
+        &mut self,
+        endpoint_index: usize,
+        destination_index: usize,
+        length: usize,
+        src: SocketAddr,
+        now_ns: i64,
+    ) {
         let packet = &self.buffer[..length];
         let Some(header) = wire::common_header(packet) else {
             self.counters.invalid_packets.increment();
@@ -369,6 +452,8 @@ impl Receiver {
         }
         let endpoint = &mut self.endpoints[endpoint_index];
         let endpoint_id = endpoint.id;
+        let destination_id = endpoint.destinations[destination_index].id;
+        let control_address = endpoint.destinations[destination_index].control_address_for(src);
         match header.frame_type {
             frame_type::DATA | frame_type::PAD => {
                 let data = DataView(packet);
@@ -378,25 +463,36 @@ impl Receiver {
                         && i.session_id == session_id
                         && i.stream_id == stream_id
                 }) {
+                    image.on_destination_packet(destination_id, control_address, now_ns);
                     image.insert_packet(packet, now_ns, &self.counters.image);
                 } else if endpoint.is_subscribed(stream_id)
                     && !endpoint.is_elicit_pending(session_id, stream_id, now_ns)
                 {
                     // Data from an unknown source: ask it for a SETUP.
-                    let to = endpoint.control_address_for(src);
-                    endpoint.send_setup_eliciting_sm(to, session_id, stream_id, &self.counters);
+                    let destination = &endpoint.destinations[destination_index];
+                    endpoint.send_setup_eliciting_sm(
+                        destination,
+                        control_address,
+                        session_id,
+                        stream_id,
+                        &self.counters,
+                    );
                 }
             }
             frame_type::SETUP => {
                 let setup = SetupView(packet);
                 let (session_id, stream_id) = (setup.session_id(), setup.stream_id());
-                if !endpoint.is_subscribed(stream_id)
-                    || self.images.iter().any(|i| {
-                        i.endpoint_id == endpoint_id
-                            && i.session_id == session_id
-                            && i.stream_id == stream_id
-                    })
-                {
+                if !endpoint.is_subscribed(stream_id) {
+                    return;
+                }
+                if let Some(image) = self.images.iter_mut().find(|i| {
+                    i.endpoint_id == endpoint_id
+                        && i.session_id == session_id
+                        && i.stream_id == stream_id
+                }) {
+                    // A known image heard on another destination (MDS) starts sending status
+                    // messages there too.
+                    image.on_destination_packet(destination_id, control_address, now_ns);
                     return;
                 }
                 if check_term_length(setup.term_length() as i64).is_err()
@@ -410,6 +506,7 @@ impl Receiver {
                 }
                 let request = CreateImageRequest {
                     endpoint_id,
+                    destination_id,
                     session_id,
                     stream_id,
                     initial_term_id: setup.initial_term_id(),
@@ -418,7 +515,7 @@ impl Receiver {
                     term_length: setup.term_length(),
                     mtu_length: setup.mtu(),
                     source_address: src,
-                    control_address: endpoint.control_address_for(src),
+                    control_address,
                 };
                 let _ = self.events.send(ConductorEvent::CreateImage(request));
             }
@@ -448,7 +545,7 @@ impl Receiver {
                         0,
                         endpoint.receiver_id,
                     );
-                    endpoint.send(&frame, src, &self.counters);
+                    endpoint.destinations[destination_index].send(&frame, src, &self.counters);
                 }
             }
             frame_type::SM
@@ -474,6 +571,16 @@ impl Receiver {
                 index += 1;
                 continue;
             };
+            image.retain_controls(now_ns, |d| endpoint.destination(d).is_some());
+            let controls: Vec<(&ReceiveDestination, SocketAddr)> = image
+                .controls
+                .iter()
+                .filter_map(|c| {
+                    endpoint
+                        .destination(c.destination_id)
+                        .map(|d| (d, c.control_address))
+                })
+                .collect();
             if let Some(gap) = rebuild.nak {
                 let mut frame = [0u8; aeron_protocol::frame::nak::HEADER_LENGTH];
                 wire::write_nak(
@@ -484,8 +591,10 @@ impl Receiver {
                     gap.term_offset,
                     gap.length,
                 );
-                endpoint.send(&frame, image.control_address, &self.counters);
-                self.counters.nak_messages_sent.increment();
+                for (destination, to) in &controls {
+                    destination.send(&frame, *to, &self.counters);
+                    self.counters.nak_messages_sent.increment();
+                }
                 work += 1;
             }
             if rebuild.gap_filled {
@@ -500,8 +609,10 @@ impl Receiver {
                     endpoint.receiver_id,
                     endpoint.group_tag,
                 );
-                endpoint.send(&b[..n], image.control_address, &self.counters);
-                self.counters.image.status_messages_sent.increment();
+                for (destination, to) in &controls {
+                    destination.send(&b[..n], *to, &self.counters);
+                    self.counters.image.status_messages_sent.increment();
+                }
                 work += 1;
             }
             if let Some(echo_timestamp) = image.rtt_measurement_due(now_ns) {
@@ -515,7 +626,9 @@ impl Receiver {
                     0,
                     endpoint.receiver_id,
                 );
-                endpoint.send(&frame, image.control_address, &self.counters);
+                for (destination, to) in &controls {
+                    destination.send(&frame, *to, &self.counters);
+                }
             }
             if image.is_expired(now_ns) {
                 let image = self.images.swap_remove(index);
@@ -530,21 +643,36 @@ impl Receiver {
 
     fn elicit_from_control(&mut self, now_ns: i64) {
         for endpoint in &mut self.endpoints {
-            let has_all_images = endpoint.subscriptions.iter().all(|(stream_id, _)| {
-                self.images
-                    .iter()
-                    .any(|i| i.endpoint_id == endpoint.id && i.stream_id == *stream_id)
-            });
-            if endpoint.channel.has_explicit_control()
-                && !has_all_images
-                && !endpoint.channel.is_multicast()
-                && !endpoint.subscriptions.is_empty()
-                && now_ns - endpoint.next_control_elicit_ns >= 0
-            {
-                endpoint.next_control_elicit_ns = now_ns + PENDING_SETUPS_TIMEOUT_NS;
-                if let Some(control) = endpoint.channel.remote_control() {
-                    endpoint.send_setup_eliciting_sm(control, 0, 0, &self.counters);
+            if endpoint.subscriptions.is_empty() || now_ns - endpoint.next_control_elicit_ns < 0 {
+                continue;
+            }
+            let mut elicited = false;
+            for destination in &endpoint.destinations {
+                if !destination.channel.has_explicit_control() || destination.channel.is_multicast()
+                {
+                    continue;
                 }
+                // Elicit SETUPs from the control address until every subscribed stream has an
+                // image fed through this destination.
+                let has_all_images = endpoint.subscriptions.iter().all(|(stream_id, _)| {
+                    self.images.iter().any(|i| {
+                        i.endpoint_id == endpoint.id
+                            && i.stream_id == *stream_id
+                            && i.controls
+                                .iter()
+                                .any(|c| c.destination_id == destination.id)
+                    })
+                });
+                if has_all_images {
+                    continue;
+                }
+                if let Some(control) = destination.channel.remote_control() {
+                    endpoint.send_setup_eliciting_sm(destination, control, 0, 0, &self.counters);
+                    elicited = true;
+                }
+            }
+            if elicited {
+                endpoint.next_control_elicit_ns = now_ns + PENDING_SETUPS_TIMEOUT_NS;
             }
         }
     }

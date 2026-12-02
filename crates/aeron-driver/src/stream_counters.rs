@@ -230,3 +230,31 @@ pub fn allocate_channel_status<'a, C: EpochClock>(
     manager.set_counter_registration_id(id, registration_id)?;
     AtomicCounter::new(manager.reader().values_buffer(), id)
 }
+
+/// Label prefix of receive-side local socket address counters.
+pub const RECEIVE_LOCAL_SOCKET_ADDRESS_NAME: &str = "rcv-local-sockaddr";
+
+/// Local socket address counter (`LocalSocketAddressStatus`): key = channel status counter
+/// id, address length, address ASCII; label `name: <channelStatusId> <address>`; value
+/// `ChannelEndpointStatus.ACTIVE` once bound.
+pub fn allocate_local_socket_address<'a, C: EpochClock>(
+    manager: &mut CountersManager<'a, C>,
+    name: &str,
+    registration_id: i64,
+    channel_status_id: i32,
+    address: &str,
+) -> Result<AtomicCounter<'a>, CountersError> {
+    let address = ascii_truncated(address, 54);
+    let mut key = Vec::with_capacity(8 + address.len());
+    key.extend_from_slice(&channel_status_id.to_le_bytes());
+    key.extend_from_slice(&(address.len() as i32).to_le_bytes());
+    key.extend_from_slice(address.as_bytes());
+    let label = format!("{name}: {channel_status_id} {address}");
+    let id = manager.allocate_with_key(
+        aeron_protocol::counter_types::DRIVER_LOCAL_SOCKET_ADDRESS_STATUS_TYPE_ID,
+        &key,
+        &label,
+    )?;
+    manager.set_counter_registration_id(id, registration_id)?;
+    AtomicCounter::new(manager.reader().values_buffer(), id)
+}

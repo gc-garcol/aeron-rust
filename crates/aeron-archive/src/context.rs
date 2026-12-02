@@ -96,6 +96,10 @@ pub struct ArchiveContext {
     pub session_liveness_check_interval_ms: i64,
     pub file_io_max_length: usize,
     pub error_buffer_length: usize,
+    /// Control response channel of replication sessions towards source archives
+    /// (`aeron.archive.client.control.response.channel`); a wildcard port is resolved.
+    pub replication_response_channel: String,
+    pub replication_response_stream_id: i32,
     /// Maximum concurrent replays (`aeron.archive.max.concurrent.replays`).
     pub max_concurrent_replays: usize,
     /// Linger of replay publications in ns (`aeron.archive.replay.linger.timeout`).
@@ -138,6 +142,8 @@ impl ArchiveContext {
             session_liveness_check_interval_ms: SESSION_LIVENESS_CHECK_INTERVAL_DEFAULT_MS,
             file_io_max_length: FILE_IO_MAX_LENGTH_DEFAULT,
             error_buffer_length: ERROR_BUFFER_LENGTH_DEFAULT,
+            replication_response_channel: "aeron:udp?endpoint=localhost:0".to_string(),
+            replication_response_stream_id: 20,
             max_concurrent_replays: 20,
             replay_linger_timeout_ns: 5_000_000_000,
             archive_id: None,

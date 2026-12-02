@@ -89,6 +89,15 @@ pub struct RebuildResult {
     pub gap_filled: bool,
 }
 
+/// Where an image's status messages, NAKs and RTT replies go for one receive destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageControl {
+    /// Receive destination (transport) the image's datagrams arrive on.
+    pub destination_id: i64,
+    pub control_address: SocketAddr,
+    pub time_of_last_packet_ns: i64,
+}
+
 /// Receiver-side state of an image.
 #[derive(Debug)]
 pub struct ReceiverImage {
@@ -96,7 +105,8 @@ pub struct ReceiverImage {
     pub endpoint_id: i64,
     pub session_id: i32,
     pub stream_id: i32,
-    pub control_address: SocketAddr,
+    /// One entry per receive destination feeding the image (several for MDS subscriptions).
+    pub controls: Vec<ImageControl>,
     initial_term_id: i32,
     term_length: usize,
     position_bits_to_shift: u32,
@@ -130,6 +140,7 @@ impl ReceiverImage {
         endpoint_id: i64,
         session_id: i32,
         stream_id: i32,
+        destination_id: i64,
         control_address: SocketAddr,
         join_position: i64,
         congestion_control: Box<dyn CongestionControl>,
@@ -152,7 +163,11 @@ impl ReceiverImage {
             endpoint_id,
             session_id,
             stream_id,
-            control_address,
+            controls: vec![ImageControl {
+                destination_id,
+                control_address,
+                time_of_last_packet_ns: now_ns,
+            }],
             initial_term_id: log.metadata().initial_term_id(),
             term_length,
             position_bits_to_shift: position_bits_to_shift(term_length as i32),
@@ -181,6 +196,64 @@ impl ReceiverImage {
 
     pub fn shared(&self) -> &Arc<ImageShared> {
         &self.shared
+    }
+
+    /// Records a datagram from `control_address` on `destination_id` (MDS: a new destination
+    /// starts receiving status messages from then on).
+    pub fn on_destination_packet(
+        &mut self,
+        destination_id: i64,
+        control_address: SocketAddr,
+        now_ns: i64,
+    ) {
+        match self
+            .controls
+            .iter_mut()
+            .find(|c| c.destination_id == destination_id)
+        {
+            Some(c) => {
+                c.control_address = control_address;
+                c.time_of_last_packet_ns = now_ns;
+            }
+            None => {
+                self.controls.push(ImageControl {
+                    destination_id,
+                    control_address,
+                    time_of_last_packet_ns: now_ns,
+                });
+                self.publish_active_transport_count();
+            }
+        }
+    }
+
+    /// Mirrors the number of live destinations into the log metadata
+    /// (`activeTransportCount`, read by clients such as replication live merge).
+    fn publish_active_transport_count(&self) {
+        self.log
+            .metadata()
+            .set_active_transport_count(self.controls.len() as i32);
+    }
+
+    /// Drops destinations that went quiet for the image liveness timeout (keeps at least the
+    /// most recent one) and those removed from the endpoint.
+    pub fn retain_controls(&mut self, now_ns: i64, is_destination: impl Fn(i64) -> bool) {
+        let timeout = self.liveness_timeout_ns;
+        let before = self.controls.len();
+        self.controls.retain(|c| is_destination(c.destination_id));
+        if self.controls.len() > 1 {
+            let newest = self
+                .controls
+                .iter()
+                .map(|c| c.time_of_last_packet_ns)
+                .max()
+                .unwrap_or(now_ns);
+            self.controls.retain(|c| {
+                c.time_of_last_packet_ns == newest || now_ns - c.time_of_last_packet_ns <= timeout
+            });
+        }
+        if self.controls.len() != before {
+            self.publish_active_transport_count();
+        }
     }
 
     pub fn rebuild_position(&self) -> i64 {

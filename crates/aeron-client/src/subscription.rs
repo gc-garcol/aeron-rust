@@ -331,6 +331,39 @@ impl Subscription {
         self.state.channel_status_id.load(Ordering::Acquire)
     }
 
+    /// Bound local socket addresses of the subscription's transports
+    /// (`Subscription.localSocketAddresses`, from the driver's type 14 counters); empty for
+    /// IPC or until the channel is active.
+    pub fn local_socket_addresses(&self) -> Vec<String> {
+        const ACTIVE: i64 = 1;
+        let status_id = self.channel_status_id();
+        if status_id < 0 {
+            return Vec::new();
+        }
+        let reader = crate::aeron::lock(&self.conductor).counters();
+        if reader.counter_value(status_id).ok() != Some(ACTIVE) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let _ = reader.for_each(|id, type_id, key, _| {
+            if type_id == aeron_protocol::counter_types::DRIVER_LOCAL_SOCKET_ADDRESS_STATUS_TYPE_ID
+                && i32::from_le_bytes(key[0..4].try_into().expect("4 bytes")) == status_id
+                && reader.counter_value(id).ok() == Some(ACTIVE)
+            {
+                let length = i32::from_le_bytes(key[4..8].try_into().expect("4 bytes"));
+                if length > 0 && (8 + length as usize) <= key.len() {
+                    out.push(String::from_utf8_lossy(&key[8..8 + length as usize]).into_owned());
+                }
+            }
+        });
+        out
+    }
+
+    /// The single bound endpoint (`Subscription.resolvedEndpoint`), if exactly known.
+    pub fn resolved_endpoint(&self) -> Option<String> {
+        self.local_socket_addresses().into_iter().next()
+    }
+
     /// Snapshot of the connected images.
     pub fn images(&self) -> Arc<Vec<Arc<ClientImage>>> {
         self.state.images()

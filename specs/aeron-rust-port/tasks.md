@@ -343,7 +343,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 17. Implement replication
-  - [ ] 17.1 Implement replication sessions in `ArchiveConductor`
+  - [x] 17.1 Implement replication sessions in `ArchiveConductor`
     - Connect to source archive, replay into new or specified destination recording, live merge, stop position, SYNC/REPLICATE_END/STOP signals, stop replication
     - _Requirements: 21.1, 21.2, 21.3, 21.4_
 
