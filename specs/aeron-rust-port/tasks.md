@@ -369,7 +369,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - Entry layout (recording id, leadership term id, term base log position, log position, timestamp, service id, type, archive endpoint) compatible with upstream
     - _Requirements: 24.3_
 
-  - [ ]* 20.2 Write property test for Recording_Log round-trip
+  - [x]* 20.2 Write property test for Recording_Log round-trip
     - **Property 22: Recording log entry round-trip**
     - **Validates: Requirements 24.6**
 
