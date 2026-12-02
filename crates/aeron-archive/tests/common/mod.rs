@@ -133,14 +133,11 @@ impl RawClient {
             });
             self.response.poll(|b, h| assembler.on_fragment(b, h), 10);
             drop(assembler);
-            for m in got {
-                if matches!(m, Message::Ping(_)) {
-                    continue;
-                }
-                if pred(&m) {
-                    return m;
-                }
-                self.pending.push(m);
+            // Keep every non-ping message; later matches in the same batch stay pending.
+            self.pending
+                .extend(got.into_iter().filter(|m| !matches!(m, Message::Ping(_))));
+            if let Some(i) = self.pending.iter().position(&mut pred) {
+                return self.pending.remove(i);
             }
             std::thread::sleep(Duration::from_millis(1));
         }

@@ -303,8 +303,8 @@ All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag commen
     - Start/stop recording subscriptions, recorder writing Segment_Files `<recordingId>-<segmentBasePosition>.rec`, recording position counter, fsync by sync level, stop position/timestamp update with STOP signal, extend recording, duplicate subscription error
     - _Requirements: 17.1, 17.2, 17.3, 17.4, 17.5, 17.6, 17.7_
 
-  - [ ] 14.3 Implement list, truncate, purge and segment operations
-    - ListRecordings, ListRecordingsForUri, ListRecording in ascending id order; purge deletes segments and marks INVALID; truncate, get recording/stop position, create/delete segments
+  - [x] 14.3 Implement list, truncate, purge and segment operations
+    - ListRecordings, ListRecordingsForUri, ListRecording in ascending id order; purge deletes segments and marks DELETED; truncate, get recording/stop position, create/delete segments
     - _Requirements: 18.3, 18.4, 20.4_
 
   - [ ] 14.4 Implement replay

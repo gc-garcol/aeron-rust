@@ -360,8 +360,315 @@ impl ArchiveConductor {
         }
     }
 
-    /// Catalog, replay and replication requests (later tasks).
+    /// Queues descriptors for a listing, or RECORDING_UNKNOWN when none match (Req 18.3).
+    fn send_descriptors(
+        &mut self,
+        control_session_id: i64,
+        correlation_id: i64,
+        unknown_id: i64,
+        descriptors: Vec<RecordingDescriptorEntry>,
+    ) {
+        self.with_session(control_session_id, |s| {
+            if descriptors.is_empty() {
+                s.send_recording_unknown(correlation_id, unknown_id);
+            }
+            for d in descriptors {
+                let message = aeron_sbe::archive::RecordingDescriptor {
+                    control_session_id,
+                    correlation_id,
+                    recording_id: d.recording_id,
+                    start_timestamp: d.start_timestamp,
+                    stop_timestamp: d.stop_timestamp,
+                    start_position: d.start_position,
+                    stop_position: d.stop_position,
+                    initial_term_id: d.initial_term_id,
+                    segment_file_length: d.segment_file_length,
+                    term_buffer_length: d.term_buffer_length,
+                    mtu_length: d.mtu_length,
+                    session_id: d.session_id,
+                    stream_id: d.stream_id,
+                    stripped_channel: d.stripped_channel,
+                    original_channel: d.original_channel,
+                    source_identity: d.source_identity,
+                };
+                let mut bytes = Vec::new();
+                if message.encode(&mut bytes).is_ok() {
+                    s.queue(bytes);
+                }
+            }
+        });
+    }
+
+    /// Validates that a recording exists and is not active (truncate, purge, segments).
+    fn stopped_recording(
+        &mut self,
+        control_session_id: i64,
+        correlation_id: i64,
+        recording_id: i64,
+    ) -> Option<RecordingDescriptorEntry> {
+        let descriptor = match self.catalog.descriptor(recording_id) {
+            Ok(d) => d,
+            Err(_) => {
+                self.with_session(control_session_id, |s| {
+                    s.send_error(
+                        correlation_id,
+                        UNKNOWN_RECORDING,
+                        &format!("unknown recording id: {recording_id}"),
+                    )
+                });
+                return None;
+            }
+        };
+        if self.active_position(recording_id).is_some() || descriptor.stop_position == NULL_VALUE {
+            self.with_session(control_session_id, |s| {
+                s.send_error(
+                    correlation_id,
+                    ACTIVE_RECORDING,
+                    &format!("cannot modify active recording {recording_id}"),
+                )
+            });
+            return None;
+        }
+        if self.is_replaying(recording_id) {
+            self.with_session(control_session_id, |s| {
+                s.send_error(
+                    correlation_id,
+                    GENERIC_ERROR,
+                    &format!("cannot modify recording {recording_id} with active replay"),
+                )
+            });
+            return None;
+        }
+        Some(descriptor)
+    }
+
+    /// `true` while a replay reads `recording_id` (replays are added by a later task).
+    pub(crate) fn is_replaying(&self, _recording_id: i64) -> bool {
+        false
+    }
+
+    /// Catalog, segment, replay and replication requests.
     fn on_catalog_operation(&mut self, message: Message) {
+        let (control_session_id, correlation_id) = request_ids(&message);
+        match message {
+            Message::ListRecordingsRequest(m) => {
+                let descriptors: Vec<_> = self
+                    .catalog
+                    .recordings_from(m.from_recording_id)
+                    .take(m.record_count.max(0) as usize)
+                    .collect();
+                self.send_descriptors(
+                    control_session_id,
+                    correlation_id,
+                    m.from_recording_id,
+                    descriptors,
+                );
+            }
+            Message::ListRecordingsForUriRequest(m) => {
+                let descriptors: Vec<_> = self
+                    .catalog
+                    .recordings_from(m.from_recording_id)
+                    .filter(|d| {
+                        d.stream_id == m.stream_id && d.stripped_channel.contains(&m.channel)
+                    })
+                    .take(m.record_count.max(0) as usize)
+                    .collect();
+                self.send_descriptors(
+                    control_session_id,
+                    correlation_id,
+                    m.from_recording_id,
+                    descriptors,
+                );
+            }
+            Message::ListRecordingRequest(m) => {
+                let descriptors: Vec<_> = self
+                    .catalog
+                    .descriptor(m.recording_id)
+                    .into_iter()
+                    .collect();
+                self.send_descriptors(
+                    control_session_id,
+                    correlation_id,
+                    m.recording_id,
+                    descriptors,
+                );
+            }
+            Message::StopPositionRequest(m) => {
+                let result = self
+                    .catalog
+                    .descriptor(m.recording_id)
+                    .map(|d| d.stop_position);
+                self.position_response(
+                    control_session_id,
+                    correlation_id,
+                    m.recording_id,
+                    result.ok(),
+                );
+            }
+            Message::StartPositionRequest(m) => {
+                let result = self
+                    .catalog
+                    .descriptor(m.recording_id)
+                    .map(|d| d.start_position);
+                self.position_response(
+                    control_session_id,
+                    correlation_id,
+                    m.recording_id,
+                    result.ok(),
+                );
+            }
+            Message::MaxRecordedPositionRequest(m) => {
+                let result = self.active_position(m.recording_id).or_else(|| {
+                    self.catalog
+                        .descriptor(m.recording_id)
+                        .ok()
+                        .map(|d| d.stop_position)
+                });
+                self.position_response(control_session_id, correlation_id, m.recording_id, result);
+            }
+            Message::FindLastMatchingRecordingRequest(m) => {
+                let found = self
+                    .catalog
+                    .recordings_from(m.min_recording_id)
+                    .filter(|d| {
+                        d.stream_id == m.stream_id
+                            && d.session_id == m.session_id
+                            && d.stripped_channel.contains(&m.channel)
+                    })
+                    .last()
+                    .map(|d| d.recording_id)
+                    .unwrap_or(NULL_VALUE);
+                self.with_session(control_session_id, |s| s.send_ok(correlation_id, found));
+            }
+            Message::TruncateRecordingRequest(m) => {
+                if let Some(d) =
+                    self.stopped_recording(control_session_id, correlation_id, m.recording_id)
+                {
+                    match self.truncate(&d, m.position) {
+                        Ok(()) => {
+                            self.with_session(control_session_id, |s| s.send_ok(correlation_id, 0))
+                        }
+                        Err(e) => self.with_session(control_session_id, |s| {
+                            s.send_error(correlation_id, GENERIC_ERROR, &e)
+                        }),
+                    }
+                }
+            }
+            Message::PurgeRecordingRequest(m) => {
+                if let Some(d) =
+                    self.stopped_recording(control_session_id, correlation_id, m.recording_id)
+                {
+                    let deleted = self.delete_segments(d.recording_id, |_| true);
+                    let _ = self
+                        .catalog
+                        .change_state(d.recording_id, aeron_sbe::archive::RecordingState::Deleted);
+                    self.with_session(control_session_id, |s| {
+                        s.send_ok(correlation_id, 0);
+                        s.send_signal(
+                            correlation_id,
+                            d.recording_id,
+                            NULL_VALUE,
+                            NULL_VALUE,
+                            RecordingSignal::Delete,
+                        );
+                    });
+                    let _ = deleted;
+                }
+            }
+            Message::DetachSegmentsRequest(m) => {
+                if let Some(d) =
+                    self.recording_for_segments(control_session_id, correlation_id, m.recording_id)
+                {
+                    match self.detach(&d, m.new_start_position) {
+                        Ok(()) => {
+                            self.with_session(control_session_id, |s| s.send_ok(correlation_id, 0))
+                        }
+                        Err(e) => self.with_session(control_session_id, |s| {
+                            s.send_error(correlation_id, GENERIC_ERROR, &e)
+                        }),
+                    }
+                }
+            }
+            Message::DeleteDetachedSegmentsRequest(m) => {
+                if let Some(d) =
+                    self.recording_for_segments(control_session_id, correlation_id, m.recording_id)
+                {
+                    let start_base = self.segment_base(&d, d.start_position);
+                    let count = self.delete_segments(d.recording_id, |base| base < start_base);
+                    self.with_session(control_session_id, |s| {
+                        s.send_ok(correlation_id, count as i64);
+                        if count > 0 {
+                            s.send_signal(
+                                correlation_id,
+                                d.recording_id,
+                                NULL_VALUE,
+                                d.start_position,
+                                RecordingSignal::Delete,
+                            );
+                        }
+                    });
+                }
+            }
+            Message::PurgeSegmentsRequest(m) => {
+                if let Some(d) =
+                    self.recording_for_segments(control_session_id, correlation_id, m.recording_id)
+                {
+                    match self.detach(&d, m.new_start_position) {
+                        Ok(()) => {
+                            let start_base = self.segment_base(&d, m.new_start_position);
+                            let count =
+                                self.delete_segments(d.recording_id, |base| base < start_base);
+                            self.with_session(control_session_id, |s| {
+                                s.send_ok(correlation_id, count as i64);
+                                if count > 0 {
+                                    s.send_signal(
+                                        correlation_id,
+                                        d.recording_id,
+                                        NULL_VALUE,
+                                        m.new_start_position,
+                                        RecordingSignal::Delete,
+                                    );
+                                }
+                            });
+                        }
+                        Err(e) => self.with_session(control_session_id, |s| {
+                            s.send_error(correlation_id, GENERIC_ERROR, &e)
+                        }),
+                    }
+                }
+            }
+            Message::AttachSegmentsRequest(m) => {
+                if let Some(d) =
+                    self.recording_for_segments(control_session_id, correlation_id, m.recording_id)
+                {
+                    let segment_length = d.segment_file_length as i64;
+                    let mut base = self.segment_base(&d, d.start_position);
+                    let mut count = 0;
+                    while base - segment_length >= 0
+                        && self
+                            .ctx
+                            .archive_dir
+                            .join(crate::segment::segment_file_name(
+                                d.recording_id,
+                                base - segment_length,
+                            ))
+                            .is_file()
+                    {
+                        base -= segment_length;
+                        count += 1;
+                    }
+                    if count > 0 {
+                        let _ = self.catalog.update_start_position(d.recording_id, base);
+                    }
+                    self.with_session(control_session_id, |s| s.send_ok(correlation_id, count));
+                }
+            }
+            other => self.on_replay_operation(other),
+        }
+    }
+
+    /// Replay and replication requests (later tasks).
+    fn on_replay_operation(&mut self, message: Message) {
         let (control_session_id, correlation_id) = request_ids(&message);
         self.with_session(control_session_id, |s| {
             s.send_error(
@@ -370,6 +677,129 @@ impl ArchiveConductor {
                 &format!("unsupported request templateId={}", message.template_id()),
             )
         });
+    }
+
+    fn position_response(
+        &mut self,
+        control_session_id: i64,
+        correlation_id: i64,
+        recording_id: i64,
+        position: Option<i64>,
+    ) {
+        self.with_session(control_session_id, |s| match position {
+            Some(p) => s.send_ok(correlation_id, p),
+            None => s.send_recording_unknown(correlation_id, recording_id),
+        });
+    }
+
+    /// Recording for segment operations: known and not replaying; may be active.
+    fn recording_for_segments(
+        &mut self,
+        control_session_id: i64,
+        correlation_id: i64,
+        recording_id: i64,
+    ) -> Option<RecordingDescriptorEntry> {
+        match self.catalog.descriptor(recording_id) {
+            Ok(d) if !self.is_replaying(recording_id) => Some(d),
+            Ok(_) => {
+                self.with_session(control_session_id, |s| {
+                    s.send_error(
+                        correlation_id,
+                        GENERIC_ERROR,
+                        &format!("recording {recording_id} has an active replay"),
+                    )
+                });
+                None
+            }
+            Err(_) => {
+                self.with_session(control_session_id, |s| {
+                    s.send_error(
+                        correlation_id,
+                        UNKNOWN_RECORDING,
+                        &format!("unknown recording id: {recording_id}"),
+                    )
+                });
+                None
+            }
+        }
+    }
+
+    fn segment_base(&self, d: &RecordingDescriptorEntry, position: i64) -> i64 {
+        crate::segment::segment_file_base_position(
+            d.start_position,
+            position,
+            d.term_buffer_length as usize,
+            d.segment_file_length as usize,
+        )
+    }
+
+    /// Deletes the recording's segment files whose base position satisfies `pred`.
+    fn delete_segments(&self, recording_id: i64, pred: impl Fn(i64) -> bool) -> usize {
+        let mut count = 0;
+        if let Ok(segments) = crate::segment::list_segments(&self.ctx.archive_dir, recording_id) {
+            for (base, path) in segments {
+                if pred(base) && std::fs::remove_file(path).is_ok() {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    /// Moves the start position to a segment boundary (`DetachSegments`).
+    fn detach(
+        &mut self,
+        d: &RecordingDescriptorEntry,
+        new_start_position: i64,
+    ) -> Result<(), String> {
+        let end = self
+            .active_position(d.recording_id)
+            .unwrap_or(d.stop_position);
+        let segment_base = self.segment_base(d, new_start_position);
+        if new_start_position != segment_base {
+            return Err(format!("invalid segment start: newStartPosition={new_start_position} is not a segment boundary"));
+        }
+        if new_start_position < d.start_position || (end != NULL_VALUE && new_start_position > end)
+        {
+            return Err(format!(
+                "invalid detach: newStartPosition={new_start_position} outside startPosition={} stopPosition={end}",
+                d.start_position
+            ));
+        }
+        self.catalog
+            .update_start_position(d.recording_id, new_start_position)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Truncates a stopped recording at `position` (`TruncateRecording`).
+    fn truncate(&mut self, d: &RecordingDescriptorEntry, position: i64) -> Result<(), String> {
+        if position < d.start_position || position > d.stop_position || position & 31 != 0 {
+            return Err(format!(
+                "invalid truncate position {position}: recording startPosition={} stopPosition={}",
+                d.start_position, d.stop_position
+            ));
+        }
+        let segment_length = d.segment_file_length as i64;
+        if position == d.start_position {
+            self.delete_segments(d.recording_id, |_| true);
+        } else {
+            let base = self.segment_base(d, position);
+            self.delete_segments(d.recording_id, |b| b > base);
+            // Erase the remainder of the segment holding the new stop position.
+            let path = self
+                .ctx
+                .archive_dir
+                .join(crate::segment::segment_file_name(d.recording_id, base));
+            if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
+                let offset = (position - base) as u64;
+                file.set_len(offset).map_err(|e| e.to_string())?;
+                file.set_len(segment_length as u64)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        self.catalog
+            .update_stop_position(d.recording_id, position)
+            .map_err(|e| e.to_string())
     }
 
     /// Recorded position of an active recording.

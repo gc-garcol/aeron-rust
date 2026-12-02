@@ -327,7 +327,7 @@ The project is a Cargo workspace consisting of multiple crates. The upstream ver
 1. THE Catalog SHALL use a header and Recording_Descriptor layout (SBE `RecordingDescriptor`) compatible with the Upstream_Implementation at Reference_Version.
 2. WHEN the Archive starts with an existing Catalog, THE Archive SHALL load every Recording_Descriptor and continue assigning increasing recording ids from the largest existing value.
 3. WHEN the Archive receives a ListRecordingsRequest, ListRecordingsForUriRequest or ListRecordingRequest, THE Archive_Conductor SHALL return the Recording_Descriptors matching the criteria in ascending recording id order.
-4. WHEN the Archive receives a PurgeRecordingRequest for a stopped Recording, THE Archive SHALL delete the Segment_Files and mark the Recording_Descriptor with the INVALID state.
+4. WHEN the Archive receives a PurgeRecordingRequest for a stopped Recording, THE Archive SHALL delete the Segment_Files and mark the Recording_Descriptor with the DELETED state, as the Upstream_Implementation at Reference_Version does (INVALID is reserved for descriptors that fail verification).
 5. IF the Catalog has an invalid checksum or header at startup, THEN THE Archive SHALL refuse to start and report a descriptive error.
 6. FOR ALL valid Recording_Descriptors d, writing d to the Catalog and then reading it back SHALL produce a descriptor equal to d (round-trip).
 7. WHEN the Interop_Test_Suite runs the Upstream_Implementation's `ArchiveTool` on an archive directory created by the Rust Archive, THE Archive SHALL have a Catalog and Segment_Files reported as valid by the `verify` command.
