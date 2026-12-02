@@ -15,7 +15,7 @@ fi
 tag="v$version"
 
 [[ "$(git branch --show-current)" == "main" ]] || { echo "release from main" >&2; exit 1; }
-[[ -z "$(git status --porcelain)" ]] || { echo "working tree not clean" >&2; exit 1; }
+[[ -z "$(git status --porcelain --untracked-files=no)" ]] || { echo "working tree not clean" >&2; exit 1; }
 git fetch -q origin main
 [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]] || {
     echo "main is not in sync with origin/main" >&2
