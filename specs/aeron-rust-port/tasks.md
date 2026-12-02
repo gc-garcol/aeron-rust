@@ -423,7 +423,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - SNAPSHOT via cluster control toggle counter, Consensus_Module state snapshot and service snapshots at the same position, store as Archive recordings with Recording_Log entries, load latest valid snapshot and replay the log on startup
     - _Requirements: 24.1, 24.2, 24.4_
 
-  - [ ]* 24.3 Write property test for snapshot + replay
+  - [x]* 24.3 Write property test for snapshot + replay
     - **Property 21: Snapshot + replay equals full replay**
     - **Validates: Requirements 24.5**
 
