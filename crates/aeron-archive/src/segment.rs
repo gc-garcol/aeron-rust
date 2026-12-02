@@ -57,6 +57,56 @@ pub fn list_segments(archive_dir: &Path, recording_id: i64) -> io::Result<Vec<(i
     Ok(out)
 }
 
+/// Wraps an I/O error so its message names `path`.
+fn with_path(path: &Path, err: io::Error) -> io::Error {
+    io::Error::new(err.kind(), format!("{}: {err}", path.display()))
+}
+
+/// Recovers the stop position of a recording left without one by an unclean shutdown
+/// (`Catalog.computeStopPosition` / `recoverStopOffset` at 1.53.0).
+///
+/// Only the segment file with the highest base position is read. Its frames are walked from
+/// the recording's start offset (when that file holds the start term) or from 0, until a
+/// frame length `<= 0` or a frame running past the segment or file end. Returns
+/// `start_position` when there is no segment file; the result is never below it.
+pub fn recover_stop_position(
+    archive_dir: &Path,
+    recording_id: i64,
+    start_position: i64,
+    term_buffer_length: usize,
+    segment_length: usize,
+) -> io::Result<i64> {
+    let segments =
+        list_segments(archive_dir, recording_id).map_err(|e| with_path(archive_dir, e))?;
+    let Some((base, path)) = segments.into_iter().next_back() else {
+        return Ok(start_position);
+    };
+    let bytes = std::fs::read(&path).map_err(|e| with_path(&path, e))?;
+    let limit = bytes.len().min(segment_length);
+    let start_term_base = start_position - (start_position & (term_buffer_length as i64 - 1));
+    let mut offset = if base == start_term_base {
+        (start_position - base).max(0) as usize
+    } else {
+        0
+    };
+    while offset + data::HEADER_LENGTH <= limit {
+        let frame_length = i32::from_le_bytes(
+            bytes[offset..offset + 4]
+                .try_into()
+                .expect("slice of length 4"),
+        );
+        if frame_length <= 0 {
+            break;
+        }
+        let aligned = (frame_length as usize).div_ceil(FRAME_ALIGNMENT) * FRAME_ALIGNMENT;
+        if offset + aligned > limit {
+            break;
+        }
+        offset += aligned;
+    }
+    Ok((base + offset as i64).max(start_position))
+}
+
 /// Writes recorded blocks into segment files.
 #[derive(Debug)]
 pub struct RecordingWriter {
@@ -358,5 +408,145 @@ mod tests {
         assert_eq!(segment_file_name(7, 196608), "7-196608.rec");
         assert_eq!(parse_segment_file_name("7-196608.rec"), Some((7, 196608)));
         assert_eq!(parse_segment_file_name("archive.catalog"), None);
+    }
+
+    const TERM: usize = 64 * 1024;
+
+    fn recovery_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("aeron-recover-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A data frame of `length` bytes (header included), aligned, every byte non-zero.
+    fn frame(length: usize) -> Vec<u8> {
+        let mut f = vec![0xAB; length.div_ceil(FRAME_ALIGNMENT) * FRAME_ALIGNMENT];
+        f[0..4].copy_from_slice(&(length as i32).to_le_bytes());
+        f[6..8].copy_from_slice(&frame_type::DATA.to_le_bytes());
+        f
+    }
+
+    /// A padding frame covering `length` bytes: only the header is written, the rest is zero.
+    fn padding(length: usize) -> Vec<u8> {
+        let mut f = vec![0; length];
+        f[0..4].copy_from_slice(&(length as i32).to_le_bytes());
+        f[6..8].copy_from_slice(&frame_type::PAD.to_le_bytes());
+        f
+    }
+
+    /// Writes `frames` from `offset` into a zeroed file of `file_length` bytes.
+    fn write_segment(path: &Path, offset: usize, frames: &[Vec<u8>], file_length: usize) {
+        let mut bytes = vec![0u8; file_length];
+        let mut at = offset;
+        for f in frames {
+            let n = f.len().min(file_length - at);
+            bytes[at..at + n].copy_from_slice(&f[..n]);
+            at += n;
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn recover_without_segment_file_is_start_position() {
+        let d = recovery_dir("none");
+        assert_eq!(
+            recover_stop_position(&d, 0, 4096, TERM, TERM).unwrap(),
+            4096
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn recover_walks_only_highest_segment() {
+        let segment = 2 * TERM;
+        let d = recovery_dir("highest");
+        write_segment(
+            &d.join(segment_file_name(3, 0)),
+            0,
+            &vec![frame(100); 8],
+            segment,
+        );
+        let frames = [frame(96), frame(100), frame(40)];
+        let p = d.join(segment_file_name(3, segment as i64));
+        write_segment(&p, 0, &frames, segment);
+        assert_eq!(
+            recover_stop_position(&d, 3, 0, TERM, segment).unwrap(),
+            segment as i64 + 96 + 128 + 64
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn recover_starts_at_offset_zero_or_mid_term() {
+        let d = recovery_dir("start");
+        let frames = [frame(96), frame(100)];
+        write_segment(&d.join(segment_file_name(1, 0)), 0, &frames, TERM);
+        assert_eq!(recover_stop_position(&d, 1, 0, TERM, TERM).unwrap(), 224);
+        // Recording starting mid-term: the walk starts at the start offset.
+        let start = 3 * TERM as i64 + 640;
+        let p = d.join(segment_file_name(2, 3 * TERM as i64));
+        write_segment(&p, 640, &frames, TERM);
+        assert_eq!(
+            recover_stop_position(&d, 2, start, TERM, TERM).unwrap(),
+            start + 224
+        );
+        // A later segment of that recording is walked from 0.
+        let p = d.join(segment_file_name(2, 4 * TERM as i64));
+        write_segment(&p, 0, &frames, TERM);
+        assert_eq!(
+            recover_stop_position(&d, 2, start, TERM, TERM).unwrap(),
+            4 * TERM as i64 + 224
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn recover_skips_padding_in_middle_and_at_segment_end() {
+        let d = recovery_dir("padding");
+        let frames = [frame(64), padding(1024), frame(64)];
+        write_segment(&d.join(segment_file_name(1, 0)), 0, &frames, TERM);
+        assert_eq!(
+            recover_stop_position(&d, 1, 0, TERM, TERM).unwrap(),
+            64 + 1024 + 64
+        );
+        let frames = [frame(64), padding(TERM - 64)];
+        write_segment(&d.join(segment_file_name(2, 0)), 0, &frames, TERM);
+        assert_eq!(
+            recover_stop_position(&d, 2, 0, TERM, TERM).unwrap(),
+            TERM as i64
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn recover_stops_at_frame_past_segment_or_file_end() {
+        let d = recovery_dir("past");
+        // Frame claims to run past the segment length.
+        let frames = [frame(TERM - 64), frame(128)];
+        write_segment(&d.join(segment_file_name(1, 0)), 0, &frames, TERM);
+        assert_eq!(
+            recover_stop_position(&d, 1, 0, TERM, TERM).unwrap(),
+            TERM as i64 - 64
+        );
+        // File shorter than the segment length: the second frame is cut off by the file end.
+        let frames = [frame(1024), frame(1024)];
+        write_segment(&d.join(segment_file_name(2, 0)), 0, &frames, 1536);
+        assert_eq!(recover_stop_position(&d, 2, 0, TERM, TERM).unwrap(), 1024);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn recover_stops_at_zero_or_negative_frame_length() {
+        let d = recovery_dir("length");
+        let mut bad = frame(64);
+        bad[0..4].copy_from_slice(&(-5i32).to_le_bytes());
+        let frames = [frame(64), bad, frame(64)];
+        write_segment(&d.join(segment_file_name(1, 0)), 0, &frames, TERM);
+        assert_eq!(recover_stop_position(&d, 1, 0, TERM, TERM).unwrap(), 64);
+        let frames = [frame(64), frame(64)];
+        write_segment(&d.join(segment_file_name(2, 0)), 0, &frames, TERM);
+        assert_eq!(recover_stop_position(&d, 2, 0, TERM, TERM).unwrap(), 128);
+        let _ = std::fs::remove_dir_all(d);
     }
 }

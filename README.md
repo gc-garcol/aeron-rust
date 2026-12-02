@@ -39,6 +39,9 @@ Task-level detail: [`specs/aeron-rust-port/tasks.md`](specs/aeron-rust-port/task
 **RFQ example** ([`examples/rfq`](examples/rfq), spec [`specs/rfq-example`](specs/rfq-example/tasks.md)): port of the
 Aeron cookbook RFQ server on the `v0.1.0` release crates. ✅ Complete: codec, engine, clustered service with snapshots, `rfq_node`/`rfq_admin`, 143 tests including end-to-end on a real 3-member cluster.
 
+**Archive unclean-stop recovery**: the Archive repairs recordings left without a stop position by a crash, so a
+restarted cluster can extend and replicate its log. 🚧 In progress: stop-position recovery walk (1.1).
+
 ## Usage
 
 The crates are installed from GitHub (not crates.io), pinned to a [release](https://github.com/gc-garcol/aeron-rust/releases) tag.
