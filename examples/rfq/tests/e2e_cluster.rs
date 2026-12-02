@@ -620,3 +620,72 @@ fn snapshot_and_full_restart() {
     a.client.close();
     c.client.close();
 }
+
+impl User<'_> {
+    /// Polls until the client has been told about `leader`.
+    fn await_new_leader(&mut self, leader: i32, cluster: &RfqCluster) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !self.inbox.new_leaders.contains(&leader) {
+            assert!(
+                Instant::now() < deadline,
+                "user {} not told about leader {leader}: {:?}\n{}",
+                self.id,
+                self.inbox.new_leaders,
+                cluster.describe()
+            );
+            if self.poll() == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+#[test]
+fn leader_failover_keeps_state() {
+    let _serial = serial();
+    let env = Env::new("failover");
+    let mut cluster = RfqCluster::start(&env);
+    let leader = cluster.await_leader();
+    let aeron = env.aeron();
+    let mut a = User::connect(&aeron, &cluster, 500);
+    let mut b = User::connect(&aeron, &cluster, 501);
+
+    assert_eq!(a.command("instrument-add AAA 10"), (0, "SUCCESS"));
+    assert_eq!(a.command("rfq-create AAA 100 buy 120"), (1, "SUCCESS"));
+    assert_eq!(b.command("rfq-quote 1 99"), (1, "SUCCESS"));
+    await_broadcasts(&mut [&mut a, &mut b], 2);
+
+    // Stop the leader mid-negotiation.
+    cluster.stop(leader as usize);
+    let new_leader = cluster.await_leader();
+    assert_ne!(new_leader, leader);
+    a.await_new_leader(new_leader, &cluster);
+    b.await_new_leader(new_leader, &cluster);
+
+    // The new leader has the replicated state: same responder, same price setter.
+    assert_eq!(a.command("rfq-accept 1"), (1, "SUCCESS"));
+    // Quote checks the responder before the state, so it still sees 501 as the responder...
+    assert_eq!(b.command("rfq-quote 1 1"), (-1, "ANOTHER_USER_RESPONDED"));
+    // ...and the RFQ is ACCEPTED, so negotiation is over.
+    assert_eq!(b.command("rfq-counter 1 1"), (-1, "INVALID_TRANSITION"));
+    // The id counter survived too.
+    assert_eq!(b.command("rfq-create AAA 10 sell 60"), (2, "SUCCESS"));
+
+    await_broadcasts(&mut [&mut a, &mut b], 4);
+    let tail: Vec<Message> = vec![RfqAcceptedEvent {
+        rfq_id: 1,
+        accepted_by_user_id: 500,
+        requester_user_id: 500,
+        responder_user_id: 501,
+        price: 99,
+    }
+    .into()];
+    for u in [&a, &b] {
+        let got = u.broadcasts();
+        assert_eq!(got[2..3], tail[..], "user {}: {got:#?}", u.id);
+        assert!(matches!(&got[3], Message::RfqCreatedEvent(e) if e.rfq_id == 2));
+    }
+    assert_eq!(a.broadcasts(), b.broadcasts());
+    a.client.close();
+    b.client.close();
+}

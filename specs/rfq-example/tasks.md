@@ -150,7 +150,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
     - Test: member-spec and argument helpers unit tests (ports distinct from `cluster_node`'s, bad ids rejected)
     - _Requirements: 1.8, 16.1, 16.2, 16.3, 16.4_
 
-- [ ] 8. Write end-to-end tests on a real cluster
+- [x] 8. Write end-to-end tests on a real cluster
   - [x] 8.1 Build the e2e harness and the happy-path test
     - `tests/e2e_cluster.rs` harness: free ports, 3 `ClusterNode`s with `RfqService`, embedded driver, clients for
       users 500 and 501, egress collector, status dump on failure, temp-dir cleanup
@@ -164,7 +164,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
     - `snapshot_and_full_restart`: snapshot via control toggle, stop all nodes, relaunch non-fresh; state, id counter
       and a pending expiry timer survive
     - _Requirements: 6.5, 15.2, 15.4, 16.2_
-  - [ ] 8.4 Write the leader failover e2e test
+  - [x] 8.4 Write the leader failover e2e test
     - `leader_failover_keeps_state`: stop the leader mid-negotiation; negotiation completes on the new leader
     - _Requirements: 14.3, 17.7_
 
