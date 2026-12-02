@@ -168,5 +168,5 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
     - `leader_failover_keeps_state`: stop the leader mid-negotiation; negotiation completes on the new leader
     - _Requirements: 14.3, 17.7_
 
-- [ ] 9. Final checkpoint - Ensure all tests pass
+- [x] 9. Final checkpoint - Ensure all tests pass
   - Run the full gate and confirm CI is green on `main`; every Req 1-18 criterion is traced to a test or the gate.

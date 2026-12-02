@@ -36,7 +36,7 @@ Phase 3 highlights:
 Task-level detail: [`specs/aeron-rust-port/tasks.md`](specs/aeron-rust-port/tasks.md).
 
 **RFQ example** ([`examples/rfq`](examples/rfq), spec [`specs/rfq-example`](specs/rfq-example/tasks.md)): port of the
-Aeron cookbook RFQ server on the `v0.1.0` release crates. 🚧 In progress: end-to-end tests on a real cluster complete (task 8 of 9).
+Aeron cookbook RFQ server on the `v0.1.0` release crates. ✅ Complete: codec, engine, clustered service with snapshots, `rfq_node`/`rfq_admin`, 143 tests including end-to-end on a real 3-member cluster.
 
 ## Usage
 
