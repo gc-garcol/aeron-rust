@@ -365,18 +365,23 @@ impl ArchiveConductor {
         }
     }
 
-    /// Queues descriptors for a listing, or RECORDING_UNKNOWN when none match (Req 18.3).
+    /// Queues descriptors for a listing (Req 18.3). As upstream's list sessions, a listing that
+    /// finds fewer than `requested` descriptors ends with RECORDING_UNKNOWN carrying the next
+    /// recording id to scan, so clients know the listing is complete.
     fn send_descriptors(
         &mut self,
         control_session_id: i64,
         correlation_id: i64,
-        unknown_id: i64,
+        from_id: i64,
+        requested: usize,
         descriptors: Vec<RecordingDescriptorEntry>,
     ) {
+        let end_id = if descriptors.len() < requested {
+            Some(self.catalog.next_recording_id().max(from_id))
+        } else {
+            None
+        };
         self.with_session(control_session_id, |s| {
-            if descriptors.is_empty() {
-                s.send_recording_unknown(correlation_id, unknown_id);
-            }
             for d in descriptors {
                 let message = aeron_sbe::archive::RecordingDescriptor {
                     control_session_id,
@@ -400,6 +405,9 @@ impl ArchiveConductor {
                 if message.encode(&mut bytes).is_ok() {
                     s.queue(bytes);
                 }
+            }
+            if let Some(end_id) = end_id {
+                s.send_recording_unknown(correlation_id, end_id);
             }
         });
     }
@@ -468,6 +476,7 @@ impl ArchiveConductor {
                     control_session_id,
                     correlation_id,
                     m.from_recording_id,
+                    m.record_count.max(0) as usize,
                     descriptors,
                 );
             }
@@ -484,6 +493,7 @@ impl ArchiveConductor {
                     control_session_id,
                     correlation_id,
                     m.from_recording_id,
+                    m.record_count.max(0) as usize,
                     descriptors,
                 );
             }
@@ -497,6 +507,7 @@ impl ArchiveConductor {
                     control_session_id,
                     correlation_id,
                     m.recording_id,
+                    1,
                     descriptors,
                 );
             }

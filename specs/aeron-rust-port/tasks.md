@@ -331,7 +331,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - _Requirements: 19.4_
 
 - [ ] 15. Implement `AeronArchive` client in `aeron-archive-client`
-  - [ ] 15.1 Implement `AeronArchive`
+  - [x] 15.1 Implement `AeronArchive`
     - AuthConnectRequest with response channel and version, wait for ControlResponse OK within message timeout (timeout error otherwise); synchronous API for all operations listed in Req 20.4
     - _Requirements: 20.2, 20.3, 20.4_
 

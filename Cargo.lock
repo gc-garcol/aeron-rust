@@ -28,7 +28,9 @@ dependencies = [
 name = "aeron-archive-client"
 version = "0.1.0"
 dependencies = [
+ "aeron-archive",
  "aeron-client",
+ "aeron-driver",
  "aeron-sbe",
  "proptest",
  "thiserror",
