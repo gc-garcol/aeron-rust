@@ -394,7 +394,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - **Property 18: Leadership term id is monotonic**
     - **Validates: Requirements 22.6**
 
-- [ ] 22. Implement log replication and commit
+- [x] 22. Implement log replication and commit
   - [x] 22.1 Implement leader log append and quorum commit
     - Sequence Ingress as SessionMessageHeader with leader timestamp, record log via local Archive, follower AppendPosition, leader quorum commit and CommitPosition broadcast
     - _Requirements: 23.1, 23.2, 23.3, 23.4, 23.5_
@@ -407,7 +407,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - Catch up lagging followers via archive replication from the leader, then merge into the live log
     - _Requirements: 23.6_
 
-  - [ ]* 22.4 Write property test for log consistency
+  - [x]* 22.4 Write property test for log consistency
     - **Property 20: Cluster log consistency up to commit position**
     - **Validates: Requirements 23.7**
 
