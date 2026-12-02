@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use aeron_client::{Aeron, Context};
 use aeron_cluster::election::{ElectionConfig, Role};
 use aeron_cluster::node::{ClusterNode, ClusterNodeConfig};
-use aeron_cluster::ClusteredService;
+use aeron_cluster::{ClusteredService, RecordingLog, ToggleState};
 use aeron_cluster_client::{AeronCluster, AeronClusterContext, EgressListener};
 use aeron_driver::config::prop;
 use aeron_driver::{DriverConfig, MediaDriver, Properties};
@@ -133,6 +133,42 @@ impl RfqCluster {
         };
         let node = ClusterNode::launch(config);
         self.nodes[id] = Some(node);
+    }
+
+    fn stop(&mut self, id: usize) {
+        self.nodes[id] = None;
+    }
+
+    fn node(&self, id: i32) -> &ClusterNode {
+        self.nodes[id as usize].as_ref().expect("running")
+    }
+
+    /// Takes a snapshot through the leader's control toggle and waits until every running
+    /// member recorded one more snapshot.
+    fn snapshot(&self) {
+        let before: Vec<usize> = self
+            .nodes
+            .iter()
+            .flatten()
+            .map(|n| n.status().snapshots.len())
+            .collect();
+        self.node(self.await_leader())
+            .set_control_toggle(ToggleState::Snapshot);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !self
+            .nodes
+            .iter()
+            .flatten()
+            .zip(&before)
+            .all(|(n, b)| n.status().snapshots.len() > *b)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "no snapshot\n{}",
+                self.describe()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     fn leader(&self) -> Option<i32> {
@@ -495,4 +531,92 @@ fn expiry_via_cluster_timer() {
     assert_eq!(a.command("rfq-cancel 1"), (-1, "INVALID_TRANSITION"));
     a.client.close();
     b.client.close();
+}
+
+#[test]
+fn snapshot_and_full_restart() {
+    let _serial = serial();
+    let env = Env::new("restart");
+    let mut cluster = RfqCluster::start(&env);
+    cluster.await_leader();
+    let aeron = env.aeron();
+    let expiry_deadline;
+    {
+        let mut a = User::connect(&aeron, &cluster, 500);
+        let mut b = User::connect(&aeron, &cluster, 501);
+        assert_eq!(a.command("instrument-add AAA 10"), (0, "SUCCESS"));
+        assert_eq!(a.command("instrument-add BBB 5 false"), (0, "SUCCESS"));
+        assert_eq!(a.command("rfq-create AAA 100 buy 120"), (1, "SUCCESS"));
+        expiry_deadline = Instant::now() + Duration::from_secs(4);
+        assert_eq!(a.command("rfq-create AAA 200 sell 4"), (2, "SUCCESS"));
+        assert_eq!(b.command("rfq-quote 1 99"), (1, "SUCCESS"));
+
+        cluster.snapshot();
+        a.client.close();
+        b.client.close();
+    }
+
+    // Stop every member, then restart all of them from their directories.
+    for id in 0..3 {
+        cluster.stop(id);
+    }
+    for id in 0..3 {
+        cluster.launch(id, false);
+    }
+    cluster.await_leader();
+    // `status().snapshots` lists only this run's snapshots; the persisted ones are in the
+    // recording log, which the restart recovered from.
+    for dir in &cluster.dirs {
+        let log = RecordingLog::open(&dir.join("cluster"), false).unwrap();
+        assert!(
+            log.get_latest_snapshot(0).is_some(),
+            "{} has no service snapshot\n{}",
+            dir.display(),
+            cluster.describe()
+        );
+    }
+
+    let mut c = User::connect(&aeron, &cluster, 502);
+    let list = c.send("instrument-list");
+    let reply = c.wait_for("the instrument list", |m| correlation_of(m) == Some(&list));
+    let Message::InstrumentsList(l) = reply else {
+        panic!("{reply:?}")
+    };
+    let got: Vec<(&str, BooleanType, i32)> = l
+        .values
+        .iter()
+        .map(|v| (v.cusip.as_str(), v.enabled, v.min_size))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("AAA", BooleanType::True, 10),
+            ("BBB", BooleanType::False, 5)
+        ]
+    );
+    // RFQ 1 kept its responder; the id counter continues.
+    assert_eq!(c.command("rfq-quote 1 98"), (-1, "ANOTHER_USER_RESPONDED"));
+    let mut a = User::connect(&aeron, &cluster, 500);
+    assert_eq!(a.command("rfq-create AAA 100 buy 60"), (3, "SUCCESS"));
+    assert_eq!(a.command("rfq-counter 1 97"), (1, "SUCCESS"));
+
+    // RFQ 2's timer was pending at the snapshot; it still expires after the restart.
+    while Instant::now() < expiry_deadline + Duration::from_millis(500) {
+        a.poll();
+        c.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let deadline = Instant::now() + STEP_TIMEOUT;
+    loop {
+        match c.command("rfq-quote 2 50") {
+            (-1, "INVALID_TRANSITION") => break,
+            other => {
+                assert_ne!(other.1, "SUCCESS", "RFQ 2 did not expire");
+                assert!(Instant::now() < deadline, "{other:?}");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    a.client.close();
+    c.client.close();
 }
