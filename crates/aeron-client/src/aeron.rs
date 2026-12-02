@@ -279,12 +279,45 @@ impl Aeron {
         channel: &str,
         msg_type_id: i32,
     ) -> AeronResult<()> {
+        self.destination(subscription.registration_id(), channel, msg_type_id)
+    }
+
+    /// Adds a send destination to a `control-mode=manual` (multi-destination-cast)
+    /// publication, given its registration id (`Publication.addDestination`).
+    pub fn add_destination(
+        &self,
+        publication_registration_id: i64,
+        channel: &str,
+    ) -> AeronResult<()> {
+        self.destination(publication_registration_id, channel, event::ADD_DESTINATION)
+    }
+
+    /// Removes a send destination from a manual multi-destination-cast publication
+    /// (`Publication.removeDestination`).
+    pub fn remove_destination(
+        &self,
+        publication_registration_id: i64,
+        channel: &str,
+    ) -> AeronResult<()> {
+        self.destination(
+            publication_registration_id,
+            channel,
+            event::REMOVE_DESTINATION,
+        )
+    }
+
+    fn destination(
+        &self,
+        registration_id: i64,
+        channel: &str,
+        msg_type_id: i32,
+    ) -> AeronResult<()> {
         let mut conductor = lock(&self.conductor);
         let correlation_id = conductor.next_correlation_id();
         let msg = DestinationMessage {
             client_id: self.client_id,
             correlation_id,
-            registration_correlation_id: subscription.registration_id(),
+            registration_correlation_id: registration_id,
             channel,
         };
         Self::await_response(&mut conductor, correlation_id, msg_type_id, &msg).map(|_| ())

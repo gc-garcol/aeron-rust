@@ -68,7 +68,13 @@ pub trait LogBackend {
     );
     fn poll_log_replication(&mut self) -> ReplicationStatus;
     fn stop_log_replication(&mut self);
-    fn add_follower_log_subscription(&mut self, log_session_id: i32, catchup: bool);
+    fn add_follower_log_subscription(
+        &mut self,
+        log_session_id: i32,
+        catchup: bool,
+        leader: &ClusterMember,
+        leader_recording_id: i64,
+    );
     fn has_follower_log_subscription(&self) -> bool;
     fn close_follower_log_subscription(&mut self);
     fn try_join_log_as_follower(&mut self, log_session_id: i32) -> FollowerJoin;
@@ -543,9 +549,19 @@ impl<B: LogBackend> ElectionHost for HostView<'_, B> {
     fn stop_log_replication(&mut self) {
         self.backend.stop_log_replication();
     }
-    fn add_follower_log_subscription(&mut self, log_session_id: i32, catchup: bool) {
-        self.backend
-            .add_follower_log_subscription(log_session_id, catchup);
+    fn add_follower_log_subscription(
+        &mut self,
+        log_session_id: i32,
+        catchup: bool,
+        leader: &ClusterMember,
+        leader_recording_id: i64,
+    ) {
+        self.backend.add_follower_log_subscription(
+            log_session_id,
+            catchup,
+            leader,
+            leader_recording_id,
+        );
     }
     fn has_follower_log_subscription(&self) -> bool {
         self.backend.has_follower_log_subscription()

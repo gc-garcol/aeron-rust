@@ -120,7 +120,7 @@ impl ElectionHost for Host {
         }
     }
     fn stop_log_replication(&mut self) {}
-    fn add_follower_log_subscription(&mut self, _: i32, _: bool) {
+    fn add_follower_log_subscription(&mut self, _: i32, _: bool, _: &ClusterMember, _: i64) {
         self.has_subscription = true;
     }
     fn has_follower_log_subscription(&self) -> bool {

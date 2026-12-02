@@ -63,7 +63,9 @@ dependencies = [
 name = "aeron-cluster"
 version = "0.1.0"
 dependencies = [
+ "aeron-agrona",
  "aeron-archive",
+ "aeron-archive-client",
  "aeron-client",
  "aeron-driver",
  "aeron-protocol",

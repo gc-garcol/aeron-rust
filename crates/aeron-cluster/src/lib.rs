@@ -5,6 +5,8 @@ pub mod cluster_state;
 pub mod consensus;
 pub mod consensus_module;
 pub mod election;
+pub mod node;
+pub mod node_state;
 pub mod recording_log;
 pub mod service;
 pub mod simulation;

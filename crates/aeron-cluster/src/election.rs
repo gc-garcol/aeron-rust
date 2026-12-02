@@ -188,7 +188,15 @@ pub trait ElectionHost {
     fn stop_log_replication(&mut self);
     /// Creates the follower log subscription for `log_session_id` (with the catch-up
     /// destination when `catchup`).
-    fn add_follower_log_subscription(&mut self, log_session_id: i32, catchup: bool);
+    /// Follower: subscribes to the log of `leader`, whose log recording is
+    /// `leader_recording_id`.
+    fn add_follower_log_subscription(
+        &mut self,
+        log_session_id: i32,
+        catchup: bool,
+        leader: &ClusterMember,
+        leader_recording_id: i64,
+    );
     fn has_follower_log_subscription(&self) -> bool;
     fn close_follower_log_subscription(&mut self);
     /// The catch-up endpoint to announce, with a wildcard port resolved.
@@ -1223,8 +1231,13 @@ impl Election {
 
     fn follower_catchup_init(&mut self, io: &mut ElectionIo<'_>, now_ns: i64) -> Step {
         if !io.host.has_follower_log_subscription() {
-            io.host
-                .add_follower_log_subscription(self.log_session_id, true);
+            let leader = self.leader_member(io.members);
+            io.host.add_follower_log_subscription(
+                self.log_session_id,
+                true,
+                &leader,
+                self.leader_recording_id,
+            );
         }
         let configured = io.members[self.this_index(io.members)]
             .catchup_endpoint
@@ -1316,8 +1329,13 @@ impl Election {
     fn follower_log_init(&mut self, io: &mut ElectionIo<'_>, now_ns: i64) -> Step {
         if !io.host.has_follower_log_subscription() {
             if self.log_session_id != NULL_SESSION_ID {
-                io.host
-                    .add_follower_log_subscription(self.log_session_id, false);
+                let leader = self.leader_member(io.members);
+                io.host.add_follower_log_subscription(
+                    self.log_session_id,
+                    false,
+                    &leader,
+                    self.leader_recording_id,
+                );
                 io.host.add_live_log_destination();
                 self.set_state(io, ElectionState::FollowerLogAwait, now_ns, "");
             }
@@ -1379,6 +1397,11 @@ impl Election {
     }
 
     // --- helpers ------------------------------------------------------------------------------
+
+    fn leader_member(&self, members: &[ClusterMember]) -> ClusterMember {
+        let leader_id = self.leader_member_id.expect("leader known");
+        members[Self::index_of(members, leader_id).expect("leader is a member")].clone()
+    }
 
     fn update_member_log_position(
         member: &mut ClusterMember,

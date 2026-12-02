@@ -312,7 +312,13 @@ impl LogBackend for SimBackend {
             l.replication = None;
         }
     }
-    fn add_follower_log_subscription(&mut self, log_session_id: i32, catchup: bool) {
+    fn add_follower_log_subscription(
+        &mut self,
+        log_session_id: i32,
+        catchup: bool,
+        _leader: &ClusterMember,
+        _leader_recording_id: i64,
+    ) {
         let mut w = self.world.borrow_mut();
         let links = w.links.entry(self.member_id).or_default();
         links.subscription = Some((log_session_id, None));
