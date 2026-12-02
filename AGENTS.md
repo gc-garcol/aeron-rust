@@ -32,7 +32,8 @@ Current specs:
      with the cited `Req`/`Property` ids in the body.
    - Never commit a task whose verification failed; don't tick it either.
 5. **Push** the commit to `origin main` right after committing (`git push origin main`), then check the CI run
-   (`gh run list --branch main --limit 1`). A red CI run is fixed in a follow-up commit before the next task.
+   (`gh run list --branch main --limit 1`, or without `gh`:
+   `curl -s 'https://api.github.com/repos/gc-garcol/aeron-rust/actions/runs?branch=main&per_page=1'`). A red CI run is fixed in a follow-up commit before the next task.
 
 ### `tasks.md` format (shared with Kiro — keep it exact)
 
