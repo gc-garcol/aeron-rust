@@ -342,12 +342,12 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
 - [x] 16. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 17. Implement replication
+- [x] 17. Implement replication
   - [x] 17.1 Implement replication sessions in `ArchiveConductor`
     - Connect to source archive, replay into new or specified destination recording, live merge, stop position, SYNC/REPLICATE_END/STOP signals, stop replication
     - _Requirements: 21.1, 21.2, 21.3, 21.4_
 
-  - [ ]* 17.2 Write property test for replication byte equality
+  - [x]* 17.2 Write property test for replication byte equality
     - **Property 16: Replication byte equality**
     - **Validates: Requirements 21.5**
 
