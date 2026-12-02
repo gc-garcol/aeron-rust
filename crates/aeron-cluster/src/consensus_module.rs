@@ -1,0 +1,738 @@
+//! Consensus module core (`ConsensusModuleAgent` at 1.53.0, sans I/O): runs elections,
+//! the leader and follower duty cycles between elections (heartbeats, timeouts, reacting to
+//! newer terms) and tracks the commit position (Req 22.3-22.6, 23.4, 23.5).
+//!
+//! The member's log, recording log and node state are behind [`LogBackend`]; consensus
+//! messages go through a [`ConsensusTransport`]. A node built on Aeron and the archive and the
+//! deterministic simulation (`crate::simulation`) both drive this core.
+
+use crate::cluster_member::{
+    has_active_quorum, quorum_position, ClusterMember, NULL_POSITION, NULL_VALUE,
+};
+use crate::consensus::{
+    ConsensusMessage, ConsensusPublisher, ConsensusTransport, APPEND_POSITION_FLAG_NONE,
+};
+use crate::election::{
+    is_leader_heartbeat_timeout, Election, ElectionConfig, ElectionError, ElectionHost, ElectionIo,
+    ElectionState, FollowerJoin, ReplicationStatus, Role, TermEntry,
+};
+use aeron_sbe::cluster::{BooleanType, NewLeadershipTerm};
+
+/// The member's log and persistent state (archive recording, log publication and
+/// subscription, recording log and node state file in production).
+pub trait LogBackend {
+    /// Recording id of the member's log, or -1 before the first term.
+    fn log_recording_id(&self) -> i64;
+    /// Position recorded locally.
+    fn append_position(&self) -> i64;
+    /// Leader: opens the log publication for `leadership_term_id` at `position`; returns its
+    /// session id.
+    fn add_log_publication(&mut self, leadership_term_id: i64, position: i64) -> i32;
+    /// Closes the log publication and follower subscription of the previous term.
+    fn disconnect_log(&mut self);
+    fn start_log_replay(&mut self, from_position: i64, to_position: i64);
+    fn poll_log_replay(&mut self) -> (usize, Option<i64>);
+    fn stop_log_replay(&mut self);
+    fn start_log_replication(
+        &mut self,
+        leader: &ClusterMember,
+        leader_recording_id: i64,
+        stop_position: i64,
+    );
+    fn poll_log_replication(&mut self) -> ReplicationStatus;
+    fn stop_log_replication(&mut self);
+    fn add_follower_log_subscription(&mut self, log_session_id: i32, catchup: bool);
+    fn has_follower_log_subscription(&self) -> bool;
+    fn close_follower_log_subscription(&mut self);
+    fn try_join_log_as_follower(&mut self, log_session_id: i32) -> FollowerJoin;
+    /// Follower: records leader log data received since the last poll; returns the work.
+    fn poll_follower_log(&mut self) -> usize;
+    fn truncate_log(&mut self, leadership_term_id: i64, position: i64);
+    /// Recording log `ensureCoherent`.
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_recording_log_coherent(
+        &mut self,
+        recording_id: i64,
+        initial_log_leadership_term_id: i64,
+        initial_term_base_log_position: i64,
+        leadership_term_id: i64,
+        term_base_log_position: i64,
+        log_position: i64,
+        timestamp: i64,
+    ) -> Result<(), String>;
+    fn find_term_entry(&self, leadership_term_id: i64) -> Option<TermEntry>;
+    /// Node state file candidate term id.
+    fn candidate_term_id(&self) -> i64;
+    fn set_candidate_term_id(&mut self, candidate_term_id: i64);
+    /// Uniform in `[0, 1)`.
+    fn random(&mut self) -> f64;
+}
+
+/// Consensus module configuration.
+#[derive(Debug, Clone, Copy)]
+pub struct ConsensusModuleConfig {
+    pub member_id: i32,
+    pub election: ElectionConfig,
+}
+
+/// State shared by the core and the election host view.
+#[derive(Debug, Clone)]
+struct CmState {
+    member_id: i32,
+    config: ElectionConfig,
+    role: Role,
+    leadership_term_id: i64,
+    leader_member_id: Option<i32>,
+    log_session_id: i32,
+    commit_position: i64,
+    notified_commit_position: i64,
+    time_of_last_leader_update_ns: i64,
+    time_of_last_log_update_ns: i64,
+    initial_term_base_log_position: i64,
+    replaying: bool,
+}
+
+/// What happened in the cluster, for observers (tests, the simulation, counters).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClusterEvent {
+    /// This member finished an election in `leadership_term_id` as `role`.
+    ElectionComplete {
+        leadership_term_id: i64,
+        leader_member_id: i32,
+        role: Role,
+        log_position: i64,
+    },
+    /// An election started (`enterElection`).
+    ElectionStarted {
+        reason: String,
+    },
+    /// The commit position moved forward.
+    CommitPosition {
+        position: i64,
+    },
+    ElectionError(String),
+}
+
+/// The consensus module of one member.
+pub struct ConsensusModuleCore<B: LogBackend> {
+    members: Vec<ClusterMember>,
+    election: Option<Election>,
+    st: CmState,
+    backend: B,
+    /// Events since the last [`take_events`](Self::take_events).
+    events: Vec<ClusterEvent>,
+}
+
+impl<B: LogBackend + std::fmt::Debug> std::fmt::Debug for ConsensusModuleCore<B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConsensusModuleCore")
+            .field("member_id", &self.st.member_id)
+            .field("role", &self.st.role)
+            .field("leadership_term_id", &self.st.leadership_term_id)
+            .field("election", &self.election.as_ref().map(|e| e.state()))
+            .finish_non_exhaustive()
+    }
+}
+
+/// The election's view of the consensus module.
+struct HostView<'a, B: LogBackend> {
+    st: &'a mut CmState,
+    backend: &'a mut B,
+    events: &'a mut Vec<ClusterEvent>,
+}
+
+impl<B: LogBackend> ElectionHost for HostView<'_, B> {
+    fn role(&self) -> Role {
+        self.st.role
+    }
+    fn set_role(&mut self, role: Role) {
+        self.st.role = role;
+    }
+    fn time_of_last_leader_update_ns(&self) -> i64 {
+        self.st.time_of_last_leader_update_ns
+    }
+    fn commit_position(&self) -> i64 {
+        self.st.commit_position
+    }
+    fn prepare_for_new_leadership(&mut self, _log_position: i64, _now_ns: i64) -> i64 {
+        self.st.role = Role::Follower;
+        self.backend.disconnect_log();
+        self.backend.append_position()
+    }
+    fn add_log_publication(&mut self, append_position: i64) -> i32 {
+        self.backend
+            .add_log_publication(self.st.leadership_term_id, append_position)
+    }
+    fn log_recording_id(&self) -> i64 {
+        self.backend.log_recording_id()
+    }
+    fn start_log_replay(&mut self, from: i64, to: i64) {
+        self.st.replaying = true;
+        self.backend.start_log_replay(from, to);
+    }
+    fn poll_log_replay(&mut self) -> (usize, Option<i64>) {
+        self.backend.poll_log_replay()
+    }
+    fn stop_log_replay(&mut self) {
+        self.st.replaying = false;
+        self.backend.stop_log_replay();
+    }
+    fn join_log_as_leader(
+        &mut self,
+        leadership_term_id: i64,
+        log_position: i64,
+        log_session_id: i32,
+        _is_startup: bool,
+    ) {
+        self.st.leadership_term_id = leadership_term_id;
+        self.st.log_session_id = log_session_id;
+        self.st.commit_position = self.st.commit_position.max(log_position);
+    }
+    fn update_leader_position(
+        &mut self,
+        members: &mut [ClusterMember],
+        _transport: &mut dyn ConsensusTransport,
+        _leadership_term_id: i64,
+        now_ns: i64,
+        append_position: i64,
+        quorum_position: i64,
+    ) -> usize {
+        if let Some(m) = members.iter_mut().find(|m| m.id == self.st.member_id) {
+            m.log_position = append_position;
+            m.time_of_last_append_position_ns = now_ns;
+        }
+        if quorum_position > self.st.commit_position {
+            self.st.commit_position = quorum_position;
+            self.events.push(ClusterEvent::CommitPosition {
+                position: quorum_position,
+            });
+            return 1;
+        }
+        0
+    }
+    fn append_new_leadership_term_event(&mut self, _now_ns: i64) -> bool {
+        true
+    }
+    fn election_complete(
+        &mut self,
+        leadership_term_id: i64,
+        log_position: i64,
+        leader_member_id: i32,
+        log_session_id: i32,
+        now_ns: i64,
+    ) {
+        self.st.leadership_term_id = leadership_term_id;
+        self.st.leader_member_id = Some(leader_member_id);
+        self.st.log_session_id = log_session_id;
+        self.st.time_of_last_leader_update_ns = now_ns;
+        self.st.time_of_last_log_update_ns = now_ns;
+        self.st.notified_commit_position = self.st.notified_commit_position.max(log_position);
+        self.events.push(ClusterEvent::ElectionComplete {
+            leadership_term_id,
+            leader_member_id,
+            role: self.st.role,
+            log_position,
+        });
+    }
+    fn start_log_replication(
+        &mut self,
+        leader: &ClusterMember,
+        leader_recording_id: i64,
+        stop_position: i64,
+        _now_ns: i64,
+    ) {
+        self.backend
+            .start_log_replication(leader, leader_recording_id, stop_position);
+    }
+    fn poll_log_replication(&mut self, _now_ns: i64) -> ReplicationStatus {
+        self.backend.poll_log_replication()
+    }
+    fn stop_log_replication(&mut self) {
+        self.backend.stop_log_replication();
+    }
+    fn add_follower_log_subscription(&mut self, log_session_id: i32, catchup: bool) {
+        self.backend
+            .add_follower_log_subscription(log_session_id, catchup);
+    }
+    fn has_follower_log_subscription(&self) -> bool {
+        self.backend.has_follower_log_subscription()
+    }
+    fn close_follower_log_subscription(&mut self) {
+        self.backend.close_follower_log_subscription();
+    }
+    fn resolved_catchup_endpoint(&mut self, configured: &str) -> Option<String> {
+        Some(configured.to_string())
+    }
+    fn catchup_initiated(&mut self, _now_ns: i64) {}
+    fn try_join_log_as_follower(
+        &mut self,
+        log_session_id: i32,
+        _is_leader_startup: bool,
+        _now_ns: i64,
+    ) -> FollowerJoin {
+        self.backend.try_join_log_as_follower(log_session_id)
+    }
+    fn catchup_poll(&mut self, limit_position: i64, _now_ns: i64) -> usize {
+        let work = self.backend.poll_follower_log();
+        let position = self.backend.append_position().min(limit_position);
+        if position > self.st.commit_position {
+            self.st.commit_position = position;
+        }
+        work
+    }
+    fn is_catchup_near_live(&self, _position: i64) -> bool {
+        true
+    }
+    fn has_live_log_destination(&self) -> bool {
+        true
+    }
+    fn add_live_log_destination(&mut self) {}
+    fn has_catchup_log_destination(&self) -> bool {
+        false
+    }
+    fn is_taking_snapshot(&self) -> bool {
+        false
+    }
+    fn stop_all_catchups(&mut self) {}
+    fn truncate_log_entry(&mut self, leadership_term_id: i64, log_position: i64) {
+        self.backend.truncate_log(leadership_term_id, log_position);
+    }
+    fn track_catchup_completion(
+        &mut self,
+        _member: &mut ClusterMember,
+        _transport: &mut dyn ConsensusTransport,
+        _leadership_term_id: i64,
+        _flags: u8,
+    ) {
+    }
+    fn candidate_term_id(&self) -> i64 {
+        self.backend.candidate_term_id()
+    }
+    fn propose_max_candidate_term_id(&mut self, candidate_term_id: i64, _log_position: i64) -> i64 {
+        let max = self.backend.candidate_term_id().max(candidate_term_id);
+        self.backend.set_candidate_term_id(max);
+        max
+    }
+    fn update_candidate_term_id(&mut self, candidate_term_id: i64, _log_position: i64) {
+        self.backend.set_candidate_term_id(candidate_term_id);
+    }
+    fn ensure_recording_log_coherent(
+        &mut self,
+        recording_id: i64,
+        initial_log_leadership_term_id: i64,
+        initial_term_base_log_position: i64,
+        leadership_term_id: i64,
+        term_base_log_position: i64,
+        log_position: i64,
+        now_ns: i64,
+    ) -> Result<(), String> {
+        let timestamp = self.timestamp(now_ns);
+        self.backend.ensure_recording_log_coherent(
+            recording_id,
+            initial_log_leadership_term_id,
+            initial_term_base_log_position,
+            leadership_term_id,
+            term_base_log_position,
+            log_position,
+            timestamp,
+        )
+    }
+    fn find_term_entry(&self, leadership_term_id: i64) -> Option<TermEntry> {
+        self.backend.find_term_entry(leadership_term_id)
+    }
+    fn random(&mut self) -> f64 {
+        self.backend.random()
+    }
+}
+
+impl<B: LogBackend> ConsensusModuleCore<B> {
+    /// A member starting up: it begins with an election (`isNodeStartup`).
+    pub fn new(
+        config: ConsensusModuleConfig,
+        members: Vec<ClusterMember>,
+        backend: B,
+        leadership_term_id: i64,
+        term_base_log_position: i64,
+        now_ns: i64,
+    ) -> Self {
+        let append_position = backend.append_position();
+        let st = CmState {
+            member_id: config.member_id,
+            config: config.election,
+            role: Role::Follower,
+            leadership_term_id,
+            leader_member_id: None,
+            log_session_id: -1,
+            commit_position: append_position,
+            notified_commit_position: 0,
+            time_of_last_leader_update_ns: now_ns,
+            time_of_last_log_update_ns: now_ns,
+            initial_term_base_log_position: term_base_log_position,
+            replaying: false,
+        };
+        let election = Election::new(
+            config.election,
+            true,
+            NULL_VALUE as i32,
+            leadership_term_id,
+            term_base_log_position,
+            append_position,
+            append_position,
+            config.member_id,
+            now_ns,
+        );
+        Self {
+            members,
+            election: Some(election),
+            st,
+            backend,
+            events: vec![ClusterEvent::ElectionStarted {
+                reason: "node startup".into(),
+            }],
+        }
+    }
+
+    pub fn member_id(&self) -> i32 {
+        self.st.member_id
+    }
+    pub fn role(&self) -> Role {
+        self.st.role
+    }
+    pub fn leadership_term_id(&self) -> i64 {
+        self.st.leadership_term_id
+    }
+    pub fn leader_member_id(&self) -> Option<i32> {
+        self.st.leader_member_id
+    }
+    pub fn commit_position(&self) -> i64 {
+        self.st.commit_position
+    }
+    pub fn log_session_id(&self) -> i32 {
+        self.st.log_session_id
+    }
+    /// The running election, if any.
+    pub fn election(&self) -> Option<&Election> {
+        self.election.as_ref()
+    }
+    pub fn election_state(&self) -> Option<ElectionState> {
+        self.election.as_ref().map(Election::state)
+    }
+    pub fn members(&self) -> &[ClusterMember] {
+        &self.members
+    }
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
+    }
+    /// Events since the last call.
+    pub fn take_events(&mut self) -> Vec<ClusterEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    fn with_election<T>(
+        &mut self,
+        transport: &mut dyn ConsensusTransport,
+        f: impl FnOnce(&mut Election, &mut ElectionIo<'_>) -> T,
+    ) -> Option<T> {
+        let mut election = self.election.take()?;
+        let result = {
+            let mut host = HostView {
+                st: &mut self.st,
+                backend: &mut self.backend,
+                events: &mut self.events,
+            };
+            let mut io = ElectionIo {
+                members: &mut self.members,
+                transport,
+                host: &mut host,
+            };
+            f(&mut election, &mut io)
+        };
+        if election.state() == ElectionState::Closed {
+            self.election = None;
+        } else {
+            self.election = Some(election);
+        }
+        Some(result)
+    }
+
+    /// Starts an election (`enterElection`).
+    pub fn enter_election(&mut self, reason: &str, now_ns: i64) {
+        if self.election.is_some() {
+            return;
+        }
+        let append_position = self.backend.append_position();
+        let term_base = self
+            .backend
+            .find_term_entry(self.st.leadership_term_id)
+            .map(|e| e.term_base_log_position)
+            .unwrap_or(self.st.initial_term_base_log_position);
+        self.events.push(ClusterEvent::ElectionStarted {
+            reason: reason.to_string(),
+        });
+        self.st.role = Role::Follower;
+        self.election = Some(Election::new(
+            self.st.config,
+            false,
+            NULL_VALUE as i32,
+            self.st.leadership_term_id,
+            term_base,
+            self.st.commit_position,
+            append_position,
+            self.st.member_id,
+            now_ns,
+        ));
+    }
+
+    fn record_election_error(&mut self, e: ElectionError) {
+        self.events.push(ClusterEvent::ElectionError(e.0));
+    }
+
+    /// One duty cycle.
+    pub fn do_work(&mut self, transport: &mut dyn ConsensusTransport, now_ns: i64) -> usize {
+        if self.election.is_some() {
+            return match self.with_election(transport, |e, io| e.do_work(io, now_ns)) {
+                Some(Ok(work)) => work,
+                Some(Err(e)) => {
+                    self.record_election_error(e);
+                    1
+                }
+                None => 0,
+            };
+        }
+        let mut work = self.backend.poll_follower_log();
+        match self.st.role {
+            Role::Leader => work += self.leader_duty(transport, now_ns),
+            _ => work += self.follower_duty(transport, now_ns),
+        }
+        work
+    }
+
+    /// Leader between elections: track the quorum, advance the commit position, heartbeat
+    /// followers, step down without an active quorum.
+    fn leader_duty(&mut self, transport: &mut dyn ConsensusTransport, now_ns: i64) -> usize {
+        let timeout = self.st.config.leader_heartbeat_timeout_ns;
+        let append_position = self.backend.append_position();
+        let me = self.st.member_id;
+        if let Some(m) = self.members.iter_mut().find(|m| m.id == me) {
+            m.leadership_term_id = self.st.leadership_term_id;
+            m.log_position = append_position;
+            m.time_of_last_append_position_ns = now_ns;
+        }
+        let mut work = 0;
+        let quorum = quorum_position(&self.members, now_ns, timeout).min(append_position);
+        if quorum > self.st.commit_position {
+            self.st.commit_position = quorum;
+            self.events
+                .push(ClusterEvent::CommitPosition { position: quorum });
+            work += 1;
+        }
+        let heartbeat_due = now_ns
+            >= self.st.time_of_last_log_update_ns + self.st.config.leader_heartbeat_interval_ns;
+        if heartbeat_due || work > 0 {
+            self.st.time_of_last_log_update_ns = now_ns;
+            for m in self.members.iter().filter(|m| m.id != me) {
+                ConsensusPublisher.commit_position(
+                    transport,
+                    m.id,
+                    self.st.leadership_term_id,
+                    self.st.commit_position,
+                    me,
+                );
+            }
+            work += 1;
+        }
+        if !has_active_quorum(&self.members, now_ns, timeout) {
+            self.enter_election("inactive follower quorum", now_ns);
+            work += 1;
+        }
+        work
+    }
+
+    /// Follower between elections: report the append position, track the notified commit
+    /// position and start an election after the leader heartbeat timeout (Req 22.3).
+    fn follower_duty(&mut self, transport: &mut dyn ConsensusTransport, now_ns: i64) -> usize {
+        let mut work = 0;
+        let append_position = self.backend.append_position();
+        let commit = self.st.notified_commit_position.min(append_position);
+        if commit > self.st.commit_position {
+            self.st.commit_position = commit;
+            self.events
+                .push(ClusterEvent::CommitPosition { position: commit });
+            work += 1;
+        }
+        if now_ns
+            >= self.st.time_of_last_log_update_ns + self.st.config.leader_heartbeat_interval_ns
+        {
+            if let Some(leader) = self.st.leader_member_id {
+                if ConsensusPublisher.append_position(
+                    transport,
+                    leader,
+                    self.st.leadership_term_id,
+                    append_position,
+                    self.st.member_id,
+                    APPEND_POSITION_FLAG_NONE,
+                ) {
+                    self.st.time_of_last_log_update_ns = now_ns;
+                    work += 1;
+                }
+            }
+        }
+        if is_leader_heartbeat_timeout(
+            self.st.time_of_last_leader_update_ns,
+            now_ns,
+            self.st.config.leader_heartbeat_timeout_ns,
+        ) {
+            self.enter_election("leader heartbeat timeout", now_ns);
+            work += 1;
+        }
+        work
+    }
+
+    /// Handles a consensus message (`ConsensusAdapter` dispatch).
+    pub fn on_message(
+        &mut self,
+        transport: &mut dyn ConsensusTransport,
+        message: &ConsensusMessage,
+        now_ns: i64,
+    ) {
+        // Leader liveness as upstream: any NewLeadershipTerm/CommitPosition for a term at
+        // least ours refreshes the leader update time.
+        match message {
+            ConsensusMessage::NewLeadershipTerm(m)
+                if m.leadership_term_id >= self.st.leadership_term_id =>
+            {
+                self.st.time_of_last_leader_update_ns = now_ns;
+            }
+            ConsensusMessage::CommitPosition(m)
+                if m.leadership_term_id >= self.st.leadership_term_id =>
+            {
+                self.st.time_of_last_leader_update_ns = now_ns;
+            }
+            _ => {}
+        }
+        if self.election.is_some() {
+            if let Some(Err(e)) =
+                self.with_election(transport, |e, io| e.on_message(io, message, now_ns))
+            {
+                self.record_election_error(e);
+            }
+            return;
+        }
+        let me = self.st.member_id;
+        let timeout = self.st.config.leader_heartbeat_timeout_ns;
+        match message {
+            ConsensusMessage::CanvassPosition(m) => {
+                if self.st.role == Role::Leader
+                    && m.log_leadership_term_id <= self.st.leadership_term_id
+                {
+                    if let Some(f) = self
+                        .members
+                        .iter_mut()
+                        .find(|x| x.id == m.follower_member_id)
+                    {
+                        f.leadership_term_id = m.log_leadership_term_id;
+                        f.log_position = m.log_position;
+                        f.time_of_last_append_position_ns = now_ns;
+                    }
+                    let term_base = self
+                        .backend
+                        .find_term_entry(self.st.leadership_term_id)
+                        .map(|e| e.term_base_log_position)
+                        .unwrap_or(0);
+                    let (next_term, next_base, next_position) =
+                        if m.log_leadership_term_id < self.st.leadership_term_id {
+                            match self.backend.find_term_entry(m.log_leadership_term_id + 1) {
+                                Some(e) => (
+                                    e.leadership_term_id,
+                                    e.term_base_log_position,
+                                    e.log_position,
+                                ),
+                                None => (self.st.leadership_term_id, term_base, NULL_POSITION),
+                            }
+                        } else {
+                            (NULL_VALUE, NULL_POSITION, NULL_POSITION)
+                        };
+                    ConsensusPublisher.new_leadership_term(
+                        transport,
+                        m.follower_member_id,
+                        NewLeadershipTerm {
+                            log_leadership_term_id: m.log_leadership_term_id,
+                            next_leadership_term_id: next_term,
+                            next_term_base_log_position: next_base,
+                            next_log_position: next_position,
+                            leadership_term_id: self.st.leadership_term_id,
+                            term_base_log_position: term_base,
+                            log_position: self.backend.append_position(),
+                            leader_recording_id: self.backend.log_recording_id(),
+                            timestamp: now_ns / 1_000_000,
+                            leader_member_id: me,
+                            log_session_id: self.st.log_session_id,
+                            app_version: self.st.config.app_version,
+                            is_startup: BooleanType::False,
+                            commit_position: self.st.commit_position,
+                        },
+                    );
+                }
+            }
+            ConsensusMessage::RequestVote(m) => {
+                if m.candidate_term_id > self.st.leadership_term_id {
+                    self.enter_election("unexpected vote request", now_ns);
+                    if let Some(Err(e)) =
+                        self.with_election(transport, |e, io| e.on_message(io, message, now_ns))
+                    {
+                        self.record_election_error(e);
+                    }
+                }
+            }
+            ConsensusMessage::NewLeadershipTerm(m) => {
+                if self.st.role == Role::Follower
+                    && m.leadership_term_id == self.st.leadership_term_id
+                    && Some(m.leader_member_id) == self.st.leader_member_id
+                {
+                    self.st.notified_commit_position =
+                        self.st.notified_commit_position.max(m.commit_position);
+                } else if m.leadership_term_id > self.st.leadership_term_id {
+                    self.enter_election("unexpected new leadership term event", now_ns);
+                }
+            }
+            ConsensusMessage::AppendPosition(m) => {
+                if self.st.role == Role::Leader
+                    && m.leadership_term_id <= self.st.leadership_term_id
+                {
+                    if let Some(f) = self
+                        .members
+                        .iter_mut()
+                        .find(|x| x.id == m.follower_member_id)
+                    {
+                        f.leadership_term_id = m.leadership_term_id;
+                        f.log_position = m.log_position;
+                        f.time_of_last_append_position_ns = now_ns;
+                    }
+                    let quorum = quorum_position(&self.members, now_ns, timeout)
+                        .min(self.backend.append_position());
+                    if quorum > self.st.commit_position {
+                        self.st.commit_position = quorum;
+                        self.events
+                            .push(ClusterEvent::CommitPosition { position: quorum });
+                    }
+                }
+            }
+            ConsensusMessage::CommitPosition(m) => {
+                if m.leadership_term_id == self.st.leadership_term_id {
+                    if self.st.leader_member_id == Some(m.leader_member_id)
+                        && self.st.role == Role::Follower
+                    {
+                        self.st.notified_commit_position =
+                            self.st.notified_commit_position.max(m.log_position);
+                    }
+                } else if m.leadership_term_id > self.st.leadership_term_id {
+                    self.enter_election("unexpected commit position from new leader", now_ns);
+                }
+            }
+            _ => {}
+        }
+    }
+}

@@ -382,7 +382,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - All upstream states from INIT to CLOSED; leader heartbeat timeout triggers election; quorum vote transitions candidate to leader; monotonic leadership term id
     - _Requirements: 22.1, 22.3, 22.4, 22.6_
 
-  - [ ] 21.2 Implement the deterministic cluster simulation harness
+  - [x] 21.2 Implement the deterministic cluster simulation harness
     - Seeded scheduler driving N in-memory Consensus_Module instances with randomized delivery, reordering and partitions, using an in-memory transport and archive abstraction
     - _Requirements: 22.5, 28.3_
 
