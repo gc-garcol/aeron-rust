@@ -7,7 +7,7 @@
 //! deterministic simulation (`crate::simulation`) both drive this core.
 
 use crate::cluster_member::{
-    has_active_quorum, quorum_position, ClusterMember, NULL_POSITION, NULL_VALUE,
+    has_active_quorum, quorum_position_in_term, ClusterMember, NULL_POSITION, NULL_VALUE,
 };
 use crate::consensus::{
     ConsensusMessage, ConsensusPublisher, ConsensusTransport, APPEND_POSITION_FLAG_NONE,
@@ -123,6 +123,42 @@ struct CmState {
     /// Log position up to which this member's log adapter has processed the log.
     log_cursor: i64,
     replayed_term_events: Vec<ReplayedTermEvent>,
+}
+
+/// The highest term with a NewLeadershipTermEvent recorded after `committed`, recorded in the
+/// recording log; returns the member's log term and its base position.
+fn recover_log_term<B: LogBackend>(
+    backend: &mut B,
+    committed: i64,
+    append_position: i64,
+    leadership_term_id: i64,
+    term_base_log_position: i64,
+) -> (i64, i64) {
+    let mut term = (leadership_term_id, term_base_log_position);
+    for (_, bytes) in backend.read_log(committed, append_position) {
+        if let Ok(aeron_sbe::cluster::Message::NewLeadershipTermEvent(e)) =
+            aeron_sbe::cluster::Message::decode(&bytes)
+        {
+            if e.leadership_term_id > term.0 {
+                let recording_id = backend.log_recording_id();
+                if backend
+                    .ensure_recording_log_coherent(
+                        recording_id,
+                        leadership_term_id,
+                        term_base_log_position,
+                        e.leadership_term_id,
+                        e.term_base_log_position,
+                        NULL_VALUE,
+                        e.timestamp,
+                    )
+                    .is_ok()
+                {
+                    term = (e.leadership_term_id, e.term_base_log_position);
+                }
+            }
+        }
+    }
+    term
 }
 
 /// `ConsensusModuleAgent.APPEND_POSITION_FLAG_CATCHUP`.
@@ -279,7 +315,13 @@ impl<B: LogBackend> ElectionHost for HostView<'_, B> {
     fn prepare_for_new_leadership(&mut self, _log_position: i64, _now_ns: i64) -> i64 {
         self.st.role = Role::Follower;
         self.backend.disconnect_log();
-        self.backend.append_position()
+        let append_position = self.backend.append_position();
+        // Learn the terms of everything recorded, committed or not (see
+        // `Election::adopt_recorded_log_terms`).
+        self.st.replayed_term_events.clear();
+        self.st.log_cursor = self.st.log_cursor.min(self.st.commit_position);
+        self.scan_log(append_position);
+        append_position
     }
     fn add_log_publication(&mut self, append_position: i64) -> i32 {
         self.backend
@@ -553,8 +595,18 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         term_base_log_position: i64,
         now_ns: i64,
     ) -> Self {
+        let mut backend = backend;
         let append_position = backend.append_position();
         let committed = backend.recovered_commit_position().min(append_position);
+        // Recovery: the log term is the term of the last recorded entry, which may lie beyond
+        // the committed position (see `Election::adopt_recorded_log_terms`).
+        let (leadership_term_id, term_base_log_position) = recover_log_term(
+            &mut backend,
+            committed,
+            append_position,
+            leadership_term_id,
+            term_base_log_position,
+        );
         let st = CmState {
             member_id: config.member_id,
             config: config.election,
@@ -760,7 +812,9 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
             m.time_of_last_append_position_ns = now_ns;
         }
         let mut work = 0;
-        let quorum = quorum_position(&self.members, now_ns, timeout).min(append_position);
+        let quorum =
+            quorum_position_in_term(&self.members, self.st.leadership_term_id, now_ns, timeout)
+                .min(append_position);
         if quorum > self.st.commit_position {
             self.st.commit_position = quorum;
             self.events
@@ -864,17 +918,20 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         message: &ConsensusMessage,
         now_ns: i64,
     ) {
-        // Leader liveness as upstream: any NewLeadershipTerm/CommitPosition for a term at
-        // least ours refreshes the leader update time.
+        // Leader liveness as upstream: a NewLeadershipTerm/CommitPosition for a term at least
+        // ours refreshes the leader update time. During an election only a term at least the
+        // candidate term voted in counts: an older term's leader cannot be followed (see
+        // `Election::on_new_leadership_term`), so it must not delay a new election either.
+        let live_term = self
+            .election
+            .as_ref()
+            .map(|e| e.candidate_term_id().max(self.st.leadership_term_id))
+            .unwrap_or(self.st.leadership_term_id);
         match message {
-            ConsensusMessage::NewLeadershipTerm(m)
-                if m.leadership_term_id >= self.st.leadership_term_id =>
-            {
+            ConsensusMessage::NewLeadershipTerm(m) if m.leadership_term_id >= live_term => {
                 self.st.time_of_last_leader_update_ns = now_ns;
             }
-            ConsensusMessage::CommitPosition(m)
-                if m.leadership_term_id >= self.st.leadership_term_id =>
-            {
+            ConsensusMessage::CommitPosition(m) if m.leadership_term_id >= live_term => {
                 self.st.time_of_last_leader_update_ns = now_ns;
             }
             _ => {}
@@ -914,7 +971,12 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         let timeout = self.st.config.leader_heartbeat_timeout_ns;
         match message {
             ConsensusMessage::CanvassPosition(m) => {
-                if self.st.role == Role::Leader
+                if self.st.role == Role::Leader && m.leadership_term_id > self.st.leadership_term_id
+                {
+                    // A member voted in a newer term and will not follow this one: step down
+                    // and run for that term (Raft's higher-term rule).
+                    self.enter_election("canvass with a newer term", now_ns);
+                } else if self.st.role == Role::Leader
                     && m.log_leadership_term_id <= self.st.leadership_term_id
                 {
                     if let Some(f) = self
@@ -1014,8 +1076,13 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
                             m.flags,
                         );
                     }
-                    let quorum = quorum_position(&self.members, now_ns, timeout)
-                        .min(self.backend.append_position());
+                    let quorum = quorum_position_in_term(
+                        &self.members,
+                        self.st.leadership_term_id,
+                        now_ns,
+                        timeout,
+                    )
+                    .min(self.backend.append_position());
                     if quorum > self.st.commit_position {
                         self.st.commit_position = quorum;
                         self.events

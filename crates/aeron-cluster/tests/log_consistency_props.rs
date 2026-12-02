@@ -39,6 +39,18 @@ fn check_consistent(sim: &Simulation, n: usize) -> Result<(), TestCaseError> {
         .max_by_key(|(_, l)| l.len())
         .map(|(_, l)| l.clone())
         .unwrap_or_default();
+    for i in 0..n as i32 {
+        if let Some(node) = sim.node(i) {
+            let recorded = sim.world.borrow().storage(i).append_position;
+            prop_assert!(
+                node.commit_position() <= recorded,
+                "member {} committed {} beyond its recorded log {}",
+                i,
+                node.commit_position(),
+                recorded
+            );
+        }
+    }
     for (member, log) in &logs {
         prop_assert!(
             longest[..log.len()] == log[..],
@@ -126,7 +138,9 @@ proptest! {
                 sim.restart(i as i32);
             }
         }
-        prop_assert!(sim.run_until(15_000_000_000, Simulation::has_stable_leader), "no leader: {:?}", sim);
+        // Liveness after healing; a late follower may need a few election rounds to catch up
+        // (its live join races the leader's NewLeadershipTermEvent, as upstream).
+        prop_assert!(sim.run_until(40_000_000_000, Simulation::has_stable_leader), "no leader: {:?}", sim);
         sim.run_for(2_000_000_000);
         check_consistent(&sim, n)?;
         // After healing, everyone has committed the same log.

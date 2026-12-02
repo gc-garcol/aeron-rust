@@ -111,6 +111,8 @@ fn run(s: &Schedule) -> Simulation {
         }
     }
     sim.run_for(10_000_000_000);
+    // Liveness budget: a late follower may need a few election rounds to catch up.
+    sim.run_until(30_000_000_000, Simulation::has_stable_leader);
     sim
 }
 

@@ -242,6 +242,33 @@ pub fn quorum_position(members: &[ClusterMember], now_ns: i64, timeout_ns: i64) 
         .unwrap_or(0)
 }
 
+/// The highest position reached by a quorum of active members counting only positions
+/// acknowledged in `leadership_term_id` (Raft's commit rule; upstream's `quorumPosition`
+/// ignores the term, which lets positions of divergent older-term entries reported by
+/// canvassing members count towards a commit).
+pub fn quorum_position_in_term(
+    members: &[ClusterMember],
+    leadership_term_id: i64,
+    now_ns: i64,
+    timeout_ns: i64,
+) -> i64 {
+    let mut positions: Vec<i64> = members
+        .iter()
+        .map(|m| {
+            if m.is_active(now_ns, timeout_ns) && m.leadership_term_id == leadership_term_id {
+                m.log_position.max(0)
+            } else {
+                0
+            }
+        })
+        .collect();
+    positions.sort_unstable_by(|a, b| b.cmp(a));
+    positions
+        .get(quorum_threshold(members.len()) - 1)
+        .copied()
+        .unwrap_or(0)
+}
+
 /// A quorum reached `position` in `leadership_term_id` (`hasQuorumAtPosition`).
 pub fn has_quorum_at_position(
     members: &[ClusterMember],

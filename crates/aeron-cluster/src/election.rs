@@ -8,8 +8,8 @@
 
 use crate::cluster_member::{
     self, compare_log, has_quorum_at_position, is_quorum_candidate, is_quorum_leader,
-    is_unanimous_candidate, is_unanimous_leader, quorum_position, ClusterMember, NULL_POSITION,
-    NULL_VALUE,
+    is_unanimous_candidate, is_unanimous_leader, quorum_position_in_term, ClusterMember,
+    NULL_POSITION, NULL_VALUE,
 };
 use crate::consensus::{ConsensusPublisher, ConsensusTransport, APPEND_POSITION_FLAG_NONE};
 use aeron_sbe::cluster::{BooleanType, NewLeadershipTerm};
@@ -508,7 +508,7 @@ impl Election {
         io: &mut ElectionIo<'_>,
         log_leadership_term_id: i64,
         log_position: i64,
-        _leadership_term_id: i64,
+        leadership_term_id: i64,
         follower_member_id: i32,
         now_ns: i64,
     ) -> Result<(), ElectionError> {
@@ -542,7 +542,8 @@ impl Election {
                     timestamp,
                 );
             }
-        } else if log_leadership_term_id > self.leadership_term_id
+        } else if (log_leadership_term_id > self.leadership_term_id
+            || leadership_term_id > self.leadership_term_id)
             && matches!(
                 self.state,
                 ElectionState::LeaderLogReplication | ElectionState::LeaderReady
@@ -591,6 +592,12 @@ impl Election {
                     quorum,
                     timestamp,
                 );
+                // Deviation (with the CANVASS rule in `on_new_leadership_term`): members that
+                // voted in a higher term no longer follow this older term, so the leader
+                // restarts the election; with the most recent log it wins the higher term.
+                if candidate_term_id > self.leadership_term_id {
+                    self.handle_error(io, now_ns, "higher candidate term while leading");
+                }
             }
         } else if matches!(
             self.state,
@@ -660,7 +667,12 @@ impl Election {
             self.state,
             ElectionState::FollowerBallot | ElectionState::CandidateBallot
         ) && m.leadership_term_id == self.candidate_term_id;
-        if in_ballot || self.state == ElectionState::Canvass {
+        // Deviation from upstream, which accepts any NewLeadershipTerm in CANVASS: after voting
+        // in candidate term T, following a leader of an older term would let that leader count
+        // this member towards commits a term-T leader never sees (found by the simulation).
+        let canvass =
+            self.state == ElectionState::Canvass && m.leadership_term_id >= self.candidate_term_id;
+        if in_ballot || canvass {
             if m.log_leadership_term_id == self.log_leadership_term_id {
                 if m.next_term_base_log_position != NULL_POSITION
                     && m.next_term_base_log_position < self.append_position
@@ -761,8 +773,16 @@ impl Election {
                 self.replication_deadline_ns = now_ns + self.config.leader_heartbeat_timeout_ns;
             }
         } else if leadership_term_id > self.leadership_term_id
-            && self.state == ElectionState::LeaderReady
+            && matches!(
+                self.state,
+                ElectionState::LeaderLogReplication
+                    | ElectionState::LeaderReplay
+                    | ElectionState::LeaderInit
+                    | ElectionState::LeaderReady
+            )
         {
+            // Upstream checks LEADER_READY only; a member stuck replicating as leader of an
+            // older term would otherwise never notice the newer leader's heartbeats.
             let e = ElectionError(format!(
                 "new leader detected due to commit position - memberId={} this.leadershipTermId={} newLeadershipTermId={leadership_term_id} newLeaderMemberId={leader_member_id}",
                 self.this_member_id, self.leadership_term_id
@@ -797,6 +817,31 @@ impl Election {
             )?;
             self.log_position = log_position;
             self.log_leadership_term_id = leadership_term_id;
+        }
+        Ok(())
+    }
+
+    /// Terms found in the recorded but uncommitted log become this member's log term before
+    /// it canvasses or votes: a vote must compare the term of the last recorded entry (Raft
+    /// election restriction), or a member holding a committed entry of a newer term could
+    /// elect a candidate that lacks it.
+    fn adopt_recorded_log_terms(
+        &mut self,
+        io: &mut ElectionIo<'_>,
+        now_ns: i64,
+    ) -> Result<(), ElectionError> {
+        for e in io.host.take_replayed_term_events() {
+            if e.leadership_term_id > self.log_leadership_term_id {
+                self.ensure_recording_log_coherent(
+                    io,
+                    e.leadership_term_id,
+                    e.term_base_log_position,
+                    NULL_VALUE,
+                    now_ns,
+                )?;
+                self.log_leadership_term_id = e.leadership_term_id;
+                self.leadership_term_id = self.leadership_term_id.max(e.leadership_term_id);
+            }
         }
         Ok(())
     }
@@ -840,12 +885,14 @@ impl Election {
             self.is_first_init = false;
             if !self.is_node_startup {
                 self.prepare_for_new_leadership(io, now_ns);
+                self.adopt_recorded_log_terms(io, now_ns)?;
             }
         } else {
             self.stop_log_replication(io);
             self.stop_catchup(io);
             self.prepare_for_new_leadership(io, now_ns);
             self.log_session_id = NULL_SESSION_ID;
+            self.adopt_recorded_log_terms(io, now_ns)?;
             self.stop_replay(io);
             if io.host.has_follower_log_subscription() {
                 io.host.close_follower_log_subscription();
@@ -981,6 +1028,7 @@ impl Election {
 
     fn leader_log_replication(&mut self, io: &mut ElectionIo<'_>, now_ns: i64) -> Step {
         let i = self.this_index(io.members);
+        io.members[i].leadership_term_id = self.leadership_term_id;
         io.members[i].log_position = self.append_position;
         io.members[i].time_of_last_append_position_ns = now_ns;
         let quorum = self.quorum_position_bounded_by_leader_log(io.members, now_ns);
@@ -1113,6 +1161,16 @@ impl Election {
         if !self.replaying {
             if self.log_position < self.append_position {
                 if self.notified_commit_position == 0 {
+                    // Deviation from upstream, which waits here without a deadline: a
+                    // NewLeadershipTerm from a member that stopped leading would leave this
+                    // follower waiting forever, so give up after the leader heartbeat timeout
+                    // (as FOLLOWER_LOG_REPLICATION does) and canvass again.
+                    if now_ns
+                        >= self.time_of_last_state_change_ns
+                            + self.config.leader_heartbeat_timeout_ns
+                    {
+                        return fail("timeout awaiting commit position before replay");
+                    }
                     return Ok(self.publish_follower_append_position(io, now_ns));
                 } else if self.log_position >= self.notified_commit_position {
                     let reason = format!(
@@ -1334,8 +1392,13 @@ impl Election {
     }
 
     fn quorum_position_bounded_by_leader_log(&self, members: &[ClusterMember], now_ns: i64) -> i64 {
-        quorum_position(members, now_ns, self.config.leader_heartbeat_timeout_ns)
-            .min(self.append_position)
+        quorum_position_in_term(
+            members,
+            self.leadership_term_id,
+            now_ns,
+            self.config.leader_heartbeat_timeout_ns,
+        )
+        .min(self.append_position)
     }
 
     fn place_vote(
@@ -1360,6 +1423,10 @@ impl Election {
     }
 
     fn publish_canvass_position(&self, io: &mut ElectionIo<'_>) {
+        // The `leadershipTermId` field carries the highest term this member has voted in
+        // (upstream sends its current term; upstream receivers do not use the field), so a
+        // leader of an older term learns it must step down (see `on_canvass_position`).
+        let term = self.leadership_term_id.max(self.candidate_term_id);
         for member in io.members.iter() {
             if member.id != self.this_member_id {
                 ConsensusPublisher.canvass_position(
@@ -1367,7 +1434,7 @@ impl Election {
                     member.id,
                     self.log_leadership_term_id,
                     self.append_position,
-                    self.leadership_term_id,
+                    term,
                     self.this_member_id,
                 );
             }
