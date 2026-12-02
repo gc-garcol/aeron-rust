@@ -64,7 +64,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
     - **Property 2: Decoder robustness**
     - _Requirements: 2.7, 2.8, 2.9, 2.10, 18.1_
 
-- [ ] 3. Implement the RFQ domain engine
+- [x] 3. Implement the RFQ domain engine
   - [x] 3.1 Implement users, instruments and the RFQ state machine
     - `VALID_USERS`/`is_valid_user`; `Instruments` (BTreeMap, add-replace, set_enabled, sorted iteration);
       `RfqState::{can_transition, is_live}`; `Rfq` with `transition`, `price_setter`, `is_involved`
@@ -93,7 +93,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
     - Unit tests: expiry from CREATED/QUOTED/COUNTERED, timer on terminal RFQ, unknown timer id, cancel-timer on each
       terminal path, disable cascade order, re-disable and enable cancel nothing
     - _Requirements: 5.4, 12.1, 12.2, 12.3, 12.4, 12.5_
-  - [ ] 3.6 Write engine property tests with an independent oracle
+  - [x] 3.6 Write engine property tests with an independent oracle
     - `tests/common/oracle.rs` (expected result code from a read-only pre-state) and `arb_log`/`arb_input`
     - **Property 5: Validation order and failure atomicity**
     - **Property 6: Transition table**

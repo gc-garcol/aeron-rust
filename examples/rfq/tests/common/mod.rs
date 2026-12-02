@@ -3,4 +3,6 @@
 
 pub mod cmd;
 pub mod gen;
+pub mod log;
+pub mod oracle;
 pub mod schema;

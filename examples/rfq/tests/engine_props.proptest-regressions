@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e79eb8a937835a10d88c6d94d44aaef11a675f6d7418905b080cfe493129576e # shrinks to log = [Command(AddInstrument(AddInstrument { correlation: "seed", cusip: "AAA", enabled: True, min_size: 5 })), Command(CreateRfq(CreateRfqCommand { correlation: "", expire_time_ms: 1700000000001, quantity: 5, requester_side: Buy, cusip: "AAA", requester_user_id: 500 })), Command(AddInstrument(AddInstrument { correlation: "", cusip: "BBB", enabled: True, min_size: 0 })), Command(CreateRfq(CreateRfqCommand { correlation: "", expire_time_ms: 1700000000001, quantity: 5, requester_side: Buy, cusip: "AAA", requester_user_id: 502 })), Command(QuoteRfq(QuoteRfqCommand { correlation: "", rfq_id: 2, responder_user_id: 500, price: 90 })), Command(QuoteRfq(QuoteRfqCommand { correlation: "", rfq_id: 2, responder_user_id: 502, price: 90 }))]
+cc b292873a5d3981db850cef1ef9dedf415f06c07e0b48b0d02ddc4317553a6e62 # shrinks to log = [Command(AddInstrument(AddInstrument { correlation: "seed", cusip: "AAA", enabled: True, min_size: 5 })), Command(CreateRfq(CreateRfqCommand { correlation: "", expire_time_ms: 1700000000000, quantity: 0, requester_side: Buy, cusip: "AAA", requester_user_id: 500 }))]
