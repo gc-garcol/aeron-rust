@@ -1,0 +1,468 @@
+//! End-to-end: the RFQ service on a real 3-member `ClusterNode` cluster (own media drivers and
+//! archives, localhost UDP) with real `AeronCluster` clients (task 8; Req 18.4-18.6).
+
+use std::net::UdpSocket;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use aeron_client::{Aeron, Context};
+use aeron_cluster::election::{ElectionConfig, Role};
+use aeron_cluster::node::{ClusterNode, ClusterNodeConfig};
+use aeron_cluster::ClusteredService;
+use aeron_cluster_client::{AeronCluster, AeronClusterContext, EgressListener};
+use aeron_driver::config::prop;
+use aeron_driver::{DriverConfig, MediaDriver, Properties};
+use rfq_example::admin::{self, AdminCommand, CorrelationIds};
+use rfq_example::protocol::*;
+use rfq_example::service::RfqService;
+
+/// The tests start whole clusters; run them one at a time.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+const ELECTION_TIMEOUT: Duration = Duration::from_millis(500);
+const STEP_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn free_port() -> u16 {
+    UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// The clients' embedded media driver.
+struct Env {
+    driver: MediaDriver,
+    base: PathBuf,
+}
+
+impl Env {
+    fn new(name: &str) -> Self {
+        let base = std::env::temp_dir().join(format!("rfq-e2e-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let aeron_dir = base.join("client-driver");
+        let mut props = Properties::new();
+        props
+            .set(prop::AERON_DIR, aeron_dir.to_str().unwrap())
+            .set(prop::THREADING_MODE, "SHARED")
+            .set(prop::SHARED_IDLE_STRATEGY, "sleep-ns")
+            .set(prop::TERM_BUFFER_LENGTH, "64k")
+            .set(prop::IPC_TERM_BUFFER_LENGTH, "64k")
+            .set(prop::TERM_BUFFER_SPARSE_FILE, "true")
+            .set(prop::PUBLICATION_LINGER_TIMEOUT, "100ms");
+        let driver = MediaDriver::launch(DriverConfig::from_properties(&props).unwrap()).unwrap();
+        Self { driver, base }
+    }
+
+    fn aeron(&self) -> Aeron {
+        let mut ctx = Context::new(self.base.join("client-driver"));
+        ctx.idle_sleep = Duration::from_millis(1);
+        Aeron::connect(ctx).unwrap()
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        self.driver.close();
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+/// Three RFQ cluster members on free localhost ports.
+struct RfqCluster {
+    spec: String,
+    ingress: String,
+    dirs: Vec<PathBuf>,
+    nodes: Vec<Option<ClusterNode>>,
+}
+
+impl RfqCluster {
+    fn start(env: &Env) -> Self {
+        let mut specs = Vec::new();
+        let mut ingress = Vec::new();
+        for id in 0..3 {
+            let p: Vec<u16> = (0..5).map(|_| free_port()).collect();
+            specs.push(format!(
+                "{id},localhost:{},localhost:{},localhost:{},localhost:{},localhost:{}",
+                p[0], p[1], p[2], p[3], p[4]
+            ));
+            ingress.push(format!("{id}=localhost:{}", p[0]));
+        }
+        let mut cluster = Self {
+            spec: specs.join("|"),
+            ingress: ingress.join(","),
+            dirs: (0..3)
+                .map(|i| env.base.join(format!("member-{i}")))
+                .collect(),
+            nodes: vec![None, None, None],
+        };
+        for id in 0..3 {
+            cluster.launch(id, true);
+        }
+        cluster
+    }
+
+    fn launch(&mut self, id: usize, fresh: bool) {
+        let mut config = ClusterNodeConfig::new(
+            id as i32,
+            &self.spec,
+            &self.dirs[id],
+            Arc::new(|member, _| Box::new(RfqService::new(member)) as Box<dyn ClusteredService>),
+        );
+        config.fresh = fresh;
+        let timeout = ELECTION_TIMEOUT.as_nanos() as i64;
+        config.election = ElectionConfig {
+            election_timeout_ns: timeout,
+            election_status_interval_ns: 20_000_000,
+            leader_heartbeat_timeout_ns: timeout,
+            leader_heartbeat_interval_ns: 50_000_000,
+            startup_canvass_timeout_ns: 2 * timeout,
+            ..ElectionConfig::default()
+        };
+        let node = ClusterNode::launch(config);
+        self.nodes[id] = Some(node);
+    }
+
+    fn leader(&self) -> Option<i32> {
+        let leaders: Vec<i32> = self
+            .nodes
+            .iter()
+            .flatten()
+            .filter(|n| {
+                let s = n.status();
+                s.role == Some(Role::Leader) && s.election_state.is_none()
+            })
+            .map(ClusterNode::member_id)
+            .collect();
+        (leaders.len() == 1).then(|| leaders[0])
+    }
+
+    fn await_leader(&self) -> i32 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(l) = self.leader() {
+                return l;
+            }
+            assert!(Instant::now() < deadline, "no leader\n{}", self.describe());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn describe(&self) -> String {
+        self.nodes
+            .iter()
+            .flatten()
+            .map(|n| {
+                let s = n.status();
+                let mut errors = s.errors.clone();
+                errors.dedup();
+                format!(
+                    "member {}: {:?} {:?} term={} commit={} sessions={} snapshots={} errors={:?}",
+                    n.member_id(),
+                    s.role,
+                    s.election_state,
+                    s.leadership_term_id,
+                    s.commit_position,
+                    s.sessions,
+                    s.snapshots.len(),
+                    errors.into_iter().take(10).collect::<Vec<_>>()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+impl Drop for RfqCluster {
+    fn drop(&mut self) {
+        for n in self.nodes.iter_mut() {
+            *n = None;
+        }
+    }
+}
+
+/// Everything a client received.
+#[derive(Default)]
+struct Inbox {
+    messages: Vec<Message>,
+    new_leaders: Vec<i32>,
+}
+
+impl EgressListener for Inbox {
+    fn on_message(&mut self, _session: i64, _timestamp: i64, payload: &[u8]) {
+        self.messages
+            .push(Message::decode(payload).expect("egress decodes"));
+    }
+
+    fn on_new_leader(&mut self, _session: i64, _term: i64, leader: i32, _endpoints: &str) {
+        self.new_leaders.push(leader);
+    }
+}
+
+/// One user at an admin client: parses REPL lines exactly as `rfq_admin` does.
+struct User<'a> {
+    id: i32,
+    client: AeronCluster<'a>,
+    inbox: Inbox,
+    ids: CorrelationIds,
+    /// Correlations of the commands this user sent.
+    sent: Vec<Correlation>,
+}
+
+impl<'a> User<'a> {
+    fn connect(aeron: &'a Aeron, cluster: &RfqCluster, id: i32) -> Self {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let ctx = AeronClusterContext {
+                ingress_channel: "aeron:udp?term-length=64k".into(),
+                ingress_endpoints: Some(cluster.ingress.clone()),
+                egress_channel: "aeron:udp?endpoint=localhost:0".into(),
+                message_timeout: Duration::from_secs(5),
+                keep_alive_interval: Duration::from_millis(200),
+                ..Default::default()
+            };
+            match AeronCluster::connect(aeron, ctx) {
+                Ok(client) => {
+                    return Self {
+                        id,
+                        client,
+                        inbox: Inbox::default(),
+                        ids: CorrelationIds::with_seed(id as u32, 0),
+                        sent: Vec::new(),
+                    }
+                }
+                Err(e) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "connect failed: {e}\n{}",
+                        cluster.describe()
+                    );
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+        }
+    }
+
+    /// Sends a REPL line; returns its correlation.
+    fn send(&mut self, line: &str) -> Correlation {
+        let correlation = self.ids.next_id();
+        let AdminCommand::Send(m) =
+            admin::parse_line(line, self.id, now_ms(), correlation.clone()).unwrap()
+        else {
+            panic!("{line} is not a command")
+        };
+        let bytes = m.to_bytes().unwrap();
+        let deadline = Instant::now() + STEP_TIMEOUT;
+        loop {
+            match self.client.offer(&bytes) {
+                Ok(r) if r.is_success() => break,
+                _ => {
+                    assert!(Instant::now() < deadline, "cannot send {line}");
+                    self.poll();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+        self.sent.push(correlation.clone());
+        correlation
+    }
+
+    fn poll(&mut self) -> usize {
+        self.client.poll_egress(&mut self.inbox)
+    }
+
+    /// Polls until a message matching `f` arrives (searching everything received so far).
+    fn wait_for(&mut self, what: &str, f: impl Fn(&Message) -> bool) -> Message {
+        let deadline = Instant::now() + STEP_TIMEOUT;
+        loop {
+            if let Some(m) = self.inbox.messages.iter().find(|m| f(m)) {
+                return m.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "user {} never received {what}; got {:#?}",
+                self.id,
+                self.inbox.messages
+            );
+            if self.poll() == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    /// Sends `line` and returns the `(rfq id, result name)` of its confirm, or the result of a
+    /// `*Result` reply.
+    fn command(&mut self, line: &str) -> (i32, &'static str) {
+        let c = self.send(line);
+        let m = self.wait_for(&format!("the reply to '{line}'"), |m| {
+            correlation_of(m) == Some(&c) && is_reply(m)
+        });
+        reply_result(&m)
+    }
+
+    fn broadcasts(&self) -> Vec<Message> {
+        self.inbox
+            .messages
+            .iter()
+            .filter(|m| !is_reply(m))
+            .cloned()
+            .collect()
+    }
+}
+
+fn is_reply(m: &Message) -> bool {
+    matches!(
+        m,
+        Message::AddInstrumentResult(_)
+            | Message::SetInstrumentEnabledFlagResult(_)
+            | Message::InstrumentsList(_)
+            | Message::CreateRfqConfirmEvent(_)
+            | Message::QuoteRfqConfirmEvent(_)
+            | Message::CounterRfqConfirmEvent(_)
+            | Message::AcceptRfqConfirmEvent(_)
+            | Message::RejectRfqConfirmEvent(_)
+            | Message::CancelRfqConfirmEvent(_)
+    )
+}
+
+fn correlation_of(m: &Message) -> Option<&Correlation> {
+    Some(match m {
+        Message::AddInstrumentResult(x) => &x.correlation,
+        Message::SetInstrumentEnabledFlagResult(x) => &x.correlation,
+        Message::InstrumentsList(x) => &x.correlation,
+        Message::CreateRfqConfirmEvent(x) => &x.correlation,
+        Message::QuoteRfqConfirmEvent(x) => &x.correlation,
+        Message::CounterRfqConfirmEvent(x) => &x.correlation,
+        Message::AcceptRfqConfirmEvent(x) => &x.correlation,
+        Message::RejectRfqConfirmEvent(x) => &x.correlation,
+        Message::CancelRfqConfirmEvent(x) => &x.correlation,
+        _ => return None,
+    })
+}
+
+fn reply_result(m: &Message) -> (i32, &'static str) {
+    match m {
+        Message::AddInstrumentResult(x) => (0, x.result.name()),
+        Message::SetInstrumentEnabledFlagResult(x) => (0, x.result.name()),
+        Message::InstrumentsList(x) => (x.values.len() as i32, "SUCCESS"),
+        Message::CreateRfqConfirmEvent(x) => (x.rfq_id, x.result.name()),
+        Message::QuoteRfqConfirmEvent(x) => (x.rfq_id, x.result.name()),
+        Message::CounterRfqConfirmEvent(x) => (x.rfq_id, x.result.name()),
+        Message::AcceptRfqConfirmEvent(x) => (x.rfq_id, x.result.name()),
+        Message::RejectRfqConfirmEvent(x) => (x.rfq_id, x.result.name()),
+        Message::CancelRfqConfirmEvent(x) => (x.rfq_id, x.result.name()),
+        other => panic!("not a reply: {other:?}"),
+    }
+}
+
+/// Polls both users until each has `n` broadcasts.
+fn await_broadcasts(users: &mut [&mut User<'_>], n: usize) {
+    let deadline = Instant::now() + STEP_TIMEOUT;
+    for u in users.iter_mut() {
+        while u.broadcasts().len() < n {
+            assert!(
+                Instant::now() < deadline,
+                "user {} has {:#?}",
+                u.id,
+                u.broadcasts()
+            );
+            if u.poll() == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+#[test]
+fn happy_path() {
+    let _serial = serial();
+    let env = Env::new("happy");
+    let cluster = RfqCluster::start(&env);
+    cluster.await_leader();
+    let aeron = env.aeron();
+    let mut a = User::connect(&aeron, &cluster, 500);
+    let mut b = User::connect(&aeron, &cluster, 501);
+
+    assert_eq!(a.command("instrument-add AAA 10"), (0, "SUCCESS"));
+    let list = a.send("instrument-list");
+    let reply = a.wait_for("the instrument list", |m| correlation_of(m) == Some(&list));
+    let Message::InstrumentsList(l) = reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(l.values.len(), 1);
+    assert_eq!(l.values[0].cusip.as_str(), "AAA");
+    assert_eq!(l.values[0].enabled, BooleanType::True);
+    assert_eq!(l.values[0].min_size, 10);
+
+    assert_eq!(a.command("rfq-create AAA 100 buy 60"), (1, "SUCCESS"));
+    assert_eq!(b.command("rfq-quote 1 99"), (1, "SUCCESS"));
+    assert_eq!(a.command("rfq-counter 1 98"), (1, "SUCCESS"));
+    // The price setter cannot accept their own price.
+    assert_eq!(a.command("rfq-accept 1"), (-1, "CANNOT_ACCEPT_OWN_PRICE"));
+    assert_eq!(b.command("rfq-accept 1"), (1, "SUCCESS"));
+
+    await_broadcasts(&mut [&mut a, &mut b], 4);
+    let expected: Vec<Message> = vec![
+        RfqCreatedEvent {
+            cusip: Cusip::new("AAA").unwrap(),
+            expire_time_ms: match &a.broadcasts()[0] {
+                Message::RfqCreatedEvent(e) => e.expire_time_ms,
+                other => panic!("{other:?}"),
+            },
+            quantity: 100,
+            requester_side: Side::Buy,
+            rfq_id: 1,
+        }
+        .into(),
+        RfqQuotedEvent {
+            correlation: b.sent[0].clone(),
+            rfq_id: 1,
+            price: 99,
+            requester_user_id: 500,
+            responder_user_id: 501,
+        }
+        .into(),
+        RfqCounteredEvent {
+            rfq_id: 1,
+            price: 98,
+        }
+        .into(),
+        RfqAcceptedEvent {
+            rfq_id: 1,
+            accepted_by_user_id: 501,
+            requester_user_id: 500,
+            responder_user_id: 501,
+            price: 98,
+        }
+        .into(),
+    ];
+    // Both clients see every broadcast, in the same order.
+    assert_eq!(a.broadcasts(), expected);
+    assert_eq!(b.broadcasts(), expected);
+    // Replies go only to the sender.
+    for (u, other) in [(&a, &b), (&b, &a)] {
+        for m in u.inbox.messages.iter().filter(|m| is_reply(m)) {
+            let c = correlation_of(m).unwrap();
+            assert!(
+                u.sent.contains(c),
+                "user {} got a foreign reply {m:?}",
+                u.id
+            );
+            assert!(!other.sent.contains(c));
+        }
+    }
+    a.client.close();
+    b.client.close();
+}

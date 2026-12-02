@@ -151,7 +151,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
     - _Requirements: 1.8, 16.1, 16.2, 16.3, 16.4_
 
 - [ ] 8. Write end-to-end tests on a real cluster
-  - [ ] 8.1 Build the e2e harness and the happy-path test
+  - [x] 8.1 Build the e2e harness and the happy-path test
     - `tests/e2e_cluster.rs` harness: free ports, 3 `ClusterNode`s with `RfqService`, embedded driver, clients for
       users 500 and 501, egress collector, status dump on failure, temp-dir cleanup
     - `happy_path`: add instrument, list, create, quote, counter, accept; Confirms only to the sender, both clients
