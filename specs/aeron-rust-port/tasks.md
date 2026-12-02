@@ -419,7 +419,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - Callbacks (start, session open/close, session message, timer, take snapshot, role change, terminate, new leadership term); timer scheduling/cancel, session offer, cluster time and log position; deliver only up to Commit_Position; discard egress when not leader with success result; multiple services by service id
     - _Requirements: 25.1, 25.2, 25.3, 25.4, 25.5_
 
-  - [ ] 24.2 Implement snapshots and recovery
+  - [x] 24.2 Implement snapshots and recovery
     - SNAPSHOT via cluster control toggle counter, Consensus_Module state snapshot and service snapshots at the same position, store as Archive recordings with Recording_Log entries, load latest valid snapshot and replay the log on startup
     - _Requirements: 24.1, 24.2, 24.4_
 

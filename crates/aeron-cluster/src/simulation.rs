@@ -14,7 +14,9 @@ use crate::consensus_module::{
     ClusterEvent, ConsensusModuleConfig, ConsensusModuleCore, LogBackend,
 };
 use crate::election::{ElectionConfig, FollowerJoin, ReplicationStatus, Role, TermEntry};
+use crate::recording_log::Snapshot;
 use crate::service::{ClusteredService, ClusteredServiceContainer, Egress};
+use crate::snapshot::ToggleState;
 
 /// Creates the service with `service_id` for `member_id`.
 pub type ServiceFactory = Rc<dyn Fn(i32, i32) -> Box<dyn ClusteredService>>;
@@ -71,6 +73,10 @@ pub struct MemberStorage {
     /// Recording log terms in order.
     pub terms: Vec<TermEntry>,
     pub candidate_term_id: i64,
+    /// Recording log snapshot entries in order.
+    pub snapshots: Vec<Snapshot>,
+    /// Snapshot recordings in the archive: recording id -> fragments.
+    pub snapshot_recordings: BTreeMap<i64, Vec<Vec<u8>>>,
 }
 
 /// Volatile per-member transport state.
@@ -88,6 +94,8 @@ struct MemberLinks {
     catchup_replays: Vec<(i32, i64)>,
     replay_to: Option<i64>,
     replication: Option<(i32, i64)>,
+    /// Cluster control toggle counter (lives in the CnC file, lost on a crash).
+    toggle: ToggleState,
 }
 
 #[derive(Debug)]
@@ -197,11 +205,14 @@ impl LogBackend for SimBackend {
         self.world.borrow().storage[&self.member_id].append_position
     }
     fn recovered_commit_position(&self) -> i64 {
-        self.world.borrow().storage[&self.member_id]
+        let w = self.world.borrow();
+        let s = &w.storage[&self.member_id];
+        let term = s
             .terms
             .last()
             .map(|t| t.log_position)
-            .filter(|p| *p != NULL_POSITION)
+            .filter(|p| *p != NULL_POSITION);
+        term.or_else(|| s.snapshots.last().map(|e| e.log_position))
             .unwrap_or(0)
     }
     fn add_log_publication(&mut self, _leadership_term_id: i64, _position: i64) -> i32 {
@@ -498,6 +509,47 @@ impl LogBackend for SimBackend {
     fn random(&mut self) -> f64 {
         self.rng.next_f64()
     }
+    fn record_snapshot(&mut self, fragments: &[Vec<u8>]) -> i64 {
+        let mut w = self.world.borrow_mut();
+        let s = w.storage.get_mut(&self.member_id).expect("storage");
+        let recording_id = 1_000_000 + s.snapshot_recordings.len() as i64;
+        s.snapshot_recordings
+            .insert(recording_id, fragments.to_vec());
+        recording_id
+    }
+    fn read_snapshot(&self, recording_id: i64) -> Option<Vec<Vec<u8>>> {
+        self.world.borrow().storage[&self.member_id]
+            .snapshot_recordings
+            .get(&recording_id)
+            .cloned()
+    }
+    fn append_snapshot_entries(&mut self, entries: &[Snapshot]) -> Result<(), String> {
+        let mut w = self.world.borrow_mut();
+        let s = w.storage.get_mut(&self.member_id).expect("storage");
+        s.snapshots.extend_from_slice(entries);
+        Ok(())
+    }
+    fn snapshot_entries(&self) -> Vec<Snapshot> {
+        self.world.borrow().storage[&self.member_id]
+            .snapshots
+            .clone()
+    }
+    fn control_toggle(&self) -> ToggleState {
+        self.world
+            .borrow()
+            .links
+            .get(&self.member_id)
+            .map(|l| l.toggle)
+            .unwrap_or_default()
+    }
+    fn set_control_toggle(&mut self, state: ToggleState) {
+        self.world
+            .borrow_mut()
+            .links
+            .entry(self.member_id)
+            .or_default()
+            .toggle = state;
+    }
 }
 
 struct Outbox<'a> {
@@ -574,6 +626,8 @@ pub struct Simulation {
     services: Vec<Vec<ClusteredServiceContainer>>,
     /// Egress sent by leaders' services: `(member, egress)`.
     pub egress: Vec<(i32, Egress)>,
+    /// Snapshots completed per member: `(leadership term, log position)`.
+    pub snapshots_taken: Vec<Vec<(i64, i64)>>,
 }
 
 impl std::fmt::Debug for Simulation {
@@ -644,6 +698,7 @@ impl Simulation {
             service_factory,
             services: (0..n).map(|_| Vec::new()).collect(),
             egress: Vec::new(),
+            snapshots_taken: vec![Vec::new(); n],
         };
         for i in 0..n as i32 {
             sim.start_node(i);
@@ -673,6 +728,11 @@ impl Simulation {
             ConsensusModuleConfig {
                 member_id: id,
                 election,
+                service_count: self
+                    .service_factory
+                    .as_ref()
+                    .map(|(count, _)| *count)
+                    .unwrap_or(0),
             },
             self.members.clone(),
             backend,
@@ -680,11 +740,16 @@ impl Simulation {
             base,
             now,
         ));
-        // Services start empty and replay the member's log from the beginning.
+        // Services start from the recovered snapshot, if any, and replay the member's log
+        // after it (Req 24.4).
+        let node = self.nodes[id as usize].as_ref().expect("node just started");
         self.services[id as usize] = match &self.service_factory {
             Some((count, factory)) => (0..*count as i32)
                 .map(|service_id| {
-                    ClusteredServiceContainer::new(id, service_id, factory(id, service_id))
+                    let mut c =
+                        ClusteredServiceContainer::new(id, service_id, factory(id, service_id));
+                    c.start_from(node.recovered_service_snapshot(service_id));
+                    c
                 })
                 .collect(),
             None => Vec::new(),
@@ -727,6 +792,25 @@ impl Simulation {
             .as_mut()?
             .open_session(0, 102, response_channel, &[], now)
             .ok()
+    }
+
+    /// Sets `member`'s cluster control toggle (e.g. SNAPSHOT, as `ClusterTool snapshot`).
+    pub fn set_control_toggle(&mut self, member: i32, state: ToggleState) {
+        self.world
+            .borrow_mut()
+            .links
+            .entry(member)
+            .or_default()
+            .toggle = state;
+    }
+
+    pub fn control_toggle(&self, member: i32) -> ToggleState {
+        self.world
+            .borrow()
+            .links
+            .get(&member)
+            .map(|l| l.toggle)
+            .unwrap_or_default()
     }
 
     pub fn now_ns(&self) -> i64 {
@@ -823,6 +907,10 @@ impl Simulation {
                         ..
                     } => self.elections[i].push((now, leadership_term_id, role)),
                     ClusterEvent::ElectionError(e) => self.errors.push((i as i32, e)),
+                    ClusterEvent::SnapshotTaken {
+                        leadership_term_id,
+                        log_position,
+                    } => self.snapshots_taken[i].push((leadership_term_id, log_position)),
                     ClusterEvent::CommitPosition { .. } | ClusterEvent::ElectionStarted { .. } => {}
                 }
             }

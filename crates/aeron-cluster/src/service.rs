@@ -8,9 +8,10 @@
 
 use std::collections::BTreeMap;
 
-use aeron_sbe::cluster::{CloseReason, Message};
+use aeron_sbe::cluster::{CloseReason, ClusterAction, Message};
 
 use crate::election::Role;
+use crate::snapshot::{encode_service_snapshot, ServiceSnapshot};
 
 /// A client session as seen by services (`ClientSession`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +35,14 @@ pub enum ServiceRequest {
     /// Close a session (`ClientSession.close` → CloseSession).
     CloseSession {
         cluster_session_id: i64,
+    },
+    /// The service took its snapshot for the SNAPSHOT ClusterActionRequest ending at
+    /// `log_position` (`ServiceAck`); the module records `fragments` (Req 24.1).
+    SnapshotTaken {
+        service_id: i32,
+        log_position: i64,
+        leadership_term_id: i64,
+        fragments: Vec<Vec<u8>>,
     },
 }
 
@@ -258,6 +267,11 @@ impl ClusteredServiceContainer {
         )
     }
 
+    /// Starts the service from a decoded snapshot, if any (Req 24.4).
+    pub fn start_from(&mut self, snapshot: Option<&ServiceSnapshot>) {
+        self.start(snapshot.map(|s| (s.data.as_slice(), s.log_position, s.sessions.clone())));
+    }
+
     /// Starts the service, from a snapshot taken at `log_position` if any (Req 24.4).
     pub fn start(&mut self, snapshot: Option<(&[u8], i64, Vec<ClientSession>)>) {
         if self.started {
@@ -277,7 +291,8 @@ impl ClusteredServiceContainer {
     }
 
     /// Delivers committed log messages after the delivered position, never beyond
-    /// `commit_position` (Req 25.3); `messages` are `(position after, message)`.
+    /// `commit_position` (Req 25.3); `messages` are `(position after, message)`. Delivery
+    /// stops after a SNAPSHOT action so the module snapshots before the service moves on.
     pub fn on_committed_log(&mut self, messages: &[(i64, Vec<u8>)], commit_position: i64) -> usize {
         if !self.started {
             self.start(None);
@@ -288,15 +303,19 @@ impl ClusteredServiceContainer {
                 continue;
             }
             self.log_position = *end;
-            self.dispatch(bytes);
+            let snapshot = self.dispatch(bytes);
             delivered += 1;
+            if snapshot {
+                break;
+            }
         }
         delivered
     }
 
-    fn dispatch(&mut self, bytes: &[u8]) {
+    /// Returns `true` when the message was a SNAPSHOT action.
+    fn dispatch(&mut self, bytes: &[u8]) -> bool {
         let Ok(message) = Message::decode(bytes) else {
-            return;
+            return false;
         };
         match message {
             Message::SessionMessageHeader(h) => {
@@ -344,8 +363,26 @@ impl ClusteredServiceContainer {
                     e.app_version,
                 );
             }
+            Message::ClusterActionRequest(a) if a.action == ClusterAction::Snapshot => {
+                self.time = a.timestamp;
+                let data = self.take_snapshot();
+                let snapshot = ServiceSnapshot {
+                    log_position: self.log_position,
+                    leadership_term_id: a.leadership_term_id,
+                    sessions: self.sessions.values().cloned().collect(),
+                    data,
+                };
+                self.requests.push(ServiceRequest::SnapshotTaken {
+                    service_id: self.service_id,
+                    log_position: self.log_position,
+                    leadership_term_id: a.leadership_term_id,
+                    fragments: encode_service_snapshot(&snapshot, 0),
+                });
+                return true;
+            }
             _ => {}
         }
+        false
     }
 
     /// The member's role changed (`onRoleChange`).

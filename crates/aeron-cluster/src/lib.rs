@@ -8,6 +8,7 @@ pub mod election;
 pub mod recording_log;
 pub mod service;
 pub mod simulation;
+pub mod snapshot;
 
 pub use cluster_member::{ClusterMember, ClusterMemberError};
 pub use cluster_state::{ClusterState, CmSession};
@@ -17,3 +18,4 @@ pub use service::{
     ClientSession, Cluster, ClusteredService, ClusteredServiceContainer, Egress, ServiceRequest,
     MOCKED_OFFER,
 };
+pub use snapshot::{ServiceSnapshot, ToggleState};

@@ -20,8 +20,16 @@ use crate::election::{
     is_leader_heartbeat_timeout, Election, ElectionConfig, ElectionError, ElectionHost, ElectionIo,
     ElectionState, FollowerJoin, ReplayedTermEvent, ReplicationStatus, Role, TermEntry,
 };
+use crate::recording_log::{Snapshot, CONSENSUS_MODULE_SERVICE_ID};
 use crate::service::ServiceRequest;
-use aeron_sbe::cluster::{BooleanType, CloseReason, NewLeadershipTerm};
+use crate::snapshot::{
+    decode_cm_snapshot, decode_service_snapshot, encode_cm_snapshot, latest_snapshot_set,
+    ServiceSnapshot, ToggleState,
+};
+use aeron_sbe::cluster::{
+    BooleanType, CloseReason, ClusterAction, ClusterActionRequest, NewLeadershipTerm,
+};
+use std::collections::BTreeMap;
 
 /// The member's log and persistent state (archive recording, log publication and
 /// subscription, recording log and node state file in production).
@@ -98,6 +106,17 @@ pub trait LogBackend {
     fn set_candidate_term_id(&mut self, candidate_term_id: i64);
     /// Uniform in `[0, 1)`.
     fn random(&mut self) -> f64;
+    /// Records a snapshot (its fragments) in the local archive; returns the recording id.
+    fn record_snapshot(&mut self, fragments: &[Vec<u8>]) -> i64;
+    /// Reads a snapshot recording back, `None` when it is missing or unreadable.
+    fn read_snapshot(&self, recording_id: i64) -> Option<Vec<Vec<u8>>>;
+    /// Appends snapshot entries to the Recording_Log (`appendSnapshot`), in order.
+    fn append_snapshot_entries(&mut self, entries: &[Snapshot]) -> Result<(), String>;
+    /// Valid snapshot entries of the Recording_Log, in log order.
+    fn snapshot_entries(&self) -> Vec<Snapshot>;
+    /// The cluster control toggle counter.
+    fn control_toggle(&self) -> ToggleState;
+    fn set_control_toggle(&mut self, state: ToggleState);
 }
 
 /// Consensus module configuration.
@@ -105,6 +124,18 @@ pub trait LogBackend {
 pub struct ConsensusModuleConfig {
     pub member_id: i32,
     pub election: ElectionConfig,
+    /// Number of clustered services on the member (service ids `0..service_count`).
+    pub service_count: usize,
+}
+
+/// A snapshot in progress at `log_position` (the end of its ClusterActionRequest).
+#[derive(Debug, Clone)]
+struct PendingSnapshot {
+    log_position: i64,
+    leadership_term_id: i64,
+    timestamp: i64,
+    /// Service id -> snapshot recording id.
+    service_recordings: BTreeMap<i32, i64>,
 }
 
 /// State shared by the core and the election host view.
@@ -196,6 +227,38 @@ fn track_catchup_completion<B: LogBackend>(
     }
 }
 
+/// The consensus module state recovered from a snapshot.
+type RecoveredCm = crate::snapshot::CmSnapshot;
+
+/// Loads the latest snapshot set whose recordings all decode (Req 24.4).
+fn load_latest_snapshot<B: LogBackend>(
+    backend: &B,
+    service_count: usize,
+) -> Option<(RecoveredCm, Vec<ServiceSnapshot>)> {
+    let mut loaded = None;
+    latest_snapshot_set(&backend.snapshot_entries(), service_count, |set| {
+        let cm = backend
+            .read_snapshot(set[0].recording_id)
+            .and_then(|f| decode_cm_snapshot(&f).ok());
+        let services: Option<Vec<ServiceSnapshot>> = set[1..]
+            .iter()
+            .map(|e| {
+                backend
+                    .read_snapshot(e.recording_id)
+                    .and_then(|f| decode_service_snapshot(&f).ok())
+            })
+            .collect();
+        match (cm, services) {
+            (Some(cm), Some(services)) => {
+                loaded = Some((cm, services));
+                true
+            }
+            _ => false,
+        }
+    })?;
+    loaded
+}
+
 /// Why an ingress message was not appended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum IngressError {
@@ -246,6 +309,11 @@ pub enum ClusterEvent {
         position: i64,
     },
     ElectionError(String),
+    /// A snapshot set was recorded and entered in the Recording_Log (Req 24.1, 24.2).
+    SnapshotTaken {
+        leadership_term_id: i64,
+        log_position: i64,
+    },
 }
 
 /// The consensus module of one member.
@@ -261,6 +329,12 @@ pub struct ConsensusModuleCore<B: LogBackend> {
     /// Sessions and timers, derived from the log up to `applied_position`.
     state: ClusterState,
     applied_position: i64,
+    service_count: usize,
+    pending_snapshot: Option<PendingSnapshot>,
+    /// Service snapshots loaded at startup, by service id (Req 24.4).
+    recovered_services: BTreeMap<i32, ServiceSnapshot>,
+    /// Position of the snapshot the member recovered from, if any.
+    recovered_snapshot_position: Option<i64>,
 }
 
 impl<B: LogBackend + std::fmt::Debug> std::fmt::Debug for ConsensusModuleCore<B> {
@@ -607,7 +681,15 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
     ) -> Self {
         let mut backend = backend;
         let append_position = backend.append_position();
-        let committed = backend.recovered_commit_position().min(append_position);
+        // Req 24.4: load the latest valid snapshot set, then replay the log from it.
+        let recovered = load_latest_snapshot(&backend, config.service_count);
+        let snapshot_position = recovered
+            .as_ref()
+            .map(|(cm, _)| cm.log_position.min(append_position));
+        let committed = backend
+            .recovered_commit_position()
+            .max(snapshot_position.unwrap_or(0))
+            .min(append_position);
         // Recovery: the log term is the term of the last recorded entry, which may lie beyond
         // the committed position (see `Election::adopt_recorded_log_terms`).
         let (leadership_term_id, term_base_log_position) = recover_log_term(
@@ -657,7 +739,41 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
             last_election_transitions: Vec::new(),
             state: ClusterState::new(),
             applied_position: 0,
+            service_count: config.service_count,
+            pending_snapshot: None,
+            recovered_services: BTreeMap::new(),
+            recovered_snapshot_position: snapshot_position,
         }
+        .with_recovered(recovered)
+    }
+
+    fn with_recovered(mut self, recovered: Option<(RecoveredCm, Vec<ServiceSnapshot>)>) -> Self {
+        if let Some((cm, services)) = recovered {
+            self.state = cm.state;
+            self.applied_position = cm.log_position;
+            self.recovered_services = services
+                .into_iter()
+                .enumerate()
+                .map(|(id, s)| (id as i32, s))
+                .collect();
+        }
+        self
+    }
+
+    /// The snapshot of `service_id` loaded at startup; the service starts from it and replays
+    /// the log after its position (Req 24.4).
+    pub fn recovered_service_snapshot(&self, service_id: i32) -> Option<&ServiceSnapshot> {
+        self.recovered_services.get(&service_id)
+    }
+
+    /// Log position of the snapshot this member recovered from at startup.
+    pub fn recovered_snapshot_position(&self) -> Option<i64> {
+        self.recovered_snapshot_position
+    }
+
+    /// `true` while a snapshot is in progress (ingress and timers are suspended).
+    pub fn is_snapshotting(&self) -> bool {
+        self.pending_snapshot.is_some()
     }
 
     /// Sessions, timers and the session id sequence.
@@ -673,6 +789,18 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         self.st.role == Role::Leader && self.election.is_none()
     }
 
+    /// Leader appends are suspended while a snapshot is in progress, so the leader's state
+    /// is the state at the snapshot position (upstream's SNAPSHOT module state).
+    fn check_appendable(&self) -> Result<(), IngressError> {
+        if !self.is_active_leader() {
+            return Err(IngressError::NotLeader);
+        }
+        if self.pending_snapshot.is_some() {
+            return Err(IngressError::BackPressured);
+        }
+        Ok(())
+    }
+
     /// Leader: opens a client session by appending a SessionOpenEvent; returns its cluster
     /// session id.
     pub fn open_session(
@@ -683,9 +811,7 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         encoded_principal: &[u8],
         now_ns: i64,
     ) -> Result<i64, IngressError> {
-        if !self.is_active_leader() {
-            return Err(IngressError::NotLeader);
-        }
+        self.check_appendable()?;
         let now_ms = now_ns / 1_000_000;
         let mut session = CmSession {
             id: self.state.next_session_id,
@@ -714,9 +840,7 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         reason: CloseReason,
         now_ns: i64,
     ) -> Result<i64, IngressError> {
-        if !self.is_active_leader() {
-            return Err(IngressError::NotLeader);
-        }
+        self.check_appendable()?;
         if !self.state.sessions.contains_key(&cluster_session_id) {
             return Err(IngressError::UnknownSession);
         }
@@ -737,42 +861,174 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
     /// A request from a service of this member (`ServiceAdapter`). Every member schedules
     /// timers (a new leader fires the ones still pending); only the leader closes sessions.
     pub fn on_service_request(&mut self, request: &ServiceRequest, now_ns: i64) {
-        match *request {
+        match request {
             ServiceRequest::ScheduleTimer {
                 correlation_id,
                 deadline,
             } => {
-                self.state.timers.insert(correlation_id, deadline);
+                self.state.timers.insert(*correlation_id, *deadline);
             }
             ServiceRequest::CancelTimer { correlation_id } => {
-                self.state.timers.remove(&correlation_id);
+                self.state.timers.remove(correlation_id);
             }
             ServiceRequest::CloseSession { cluster_session_id } => {
-                let _ = self.close_session(cluster_session_id, CloseReason::ServiceAction, now_ns);
+                let _ = self.close_session(*cluster_session_id, CloseReason::ServiceAction, now_ns);
+            }
+            ServiceRequest::SnapshotTaken {
+                service_id,
+                log_position,
+                fragments,
+                ..
+            } => {
+                let matches = self
+                    .pending_snapshot
+                    .as_ref()
+                    .is_some_and(|p| p.log_position == *log_position);
+                if matches && (0..self.service_count as i32).contains(service_id) {
+                    let recording_id = self.backend.record_snapshot(fragments);
+                    if let Some(p) = self.pending_snapshot.as_mut() {
+                        p.service_recordings.insert(*service_id, recording_id);
+                    }
+                    self.try_complete_snapshot();
+                }
             }
         }
     }
 
-    /// Applies newly committed log messages to the cluster state.
+    /// Leader: reacts to the cluster control toggle; SNAPSHOT appends a ClusterActionRequest
+    /// that every member snapshots at (`checkClusterControlToggle`, Req 24.1).
+    fn check_control_toggle(&mut self, now_ns: i64) -> usize {
+        if self.backend.control_toggle() != ToggleState::Snapshot
+            || self.check_appendable().is_err()
+        {
+            return 0;
+        }
+        let now_ms = now_ns / 1_000_000;
+        let mut request = ClusterActionRequest {
+            leadership_term_id: self.st.leadership_term_id,
+            log_position: 0,
+            timestamp: now_ms,
+            action: ClusterAction::Snapshot,
+            flags: 0,
+        };
+        let length = request.to_bytes().map(|b| b.len()).unwrap_or(0) as i64;
+        // The position after the frame (32-byte header, 32-byte frame alignment).
+        request.log_position = self.backend.append_position() + (32 + length + 31) / 32 * 32;
+        let bytes = request.to_bytes().expect("fixed length message encodes");
+        match self.backend.append_log(&bytes) {
+            Some(position) => {
+                self.pending_snapshot = Some(PendingSnapshot {
+                    log_position: position,
+                    leadership_term_id: self.st.leadership_term_id,
+                    timestamp: now_ms,
+                    service_recordings: BTreeMap::new(),
+                });
+                1
+            }
+            None => 0,
+        }
+    }
+
+    /// Records the consensus module snapshot and the Recording_Log entries once the log was
+    /// applied up to the snapshot position and every service acknowledged (Req 24.1, 24.2).
+    fn try_complete_snapshot(&mut self) -> usize {
+        let Some(p) = self.pending_snapshot.as_ref() else {
+            return 0;
+        };
+        if self.applied_position < p.log_position || p.service_recordings.len() < self.service_count
+        {
+            return 0;
+        }
+        let p = self.pending_snapshot.take().expect("pending snapshot");
+        let fragments = encode_cm_snapshot(
+            &self.state,
+            p.log_position,
+            p.leadership_term_id,
+            self.service_count,
+            self.st.config.app_version,
+        );
+        let cm_recording_id = self.backend.record_snapshot(&fragments);
+        let term_base_log_position = self
+            .backend
+            .find_term_entry(p.leadership_term_id)
+            .map(|t| t.term_base_log_position)
+            .unwrap_or(self.st.initial_term_base_log_position);
+        let entry = |recording_id, service_id| Snapshot {
+            recording_id,
+            leadership_term_id: p.leadership_term_id,
+            term_base_log_position,
+            log_position: p.log_position,
+            timestamp: p.timestamp,
+            service_id,
+        };
+        // Upstream order: services from the highest id down, then the consensus module.
+        let mut entries: Vec<Snapshot> = p
+            .service_recordings
+            .iter()
+            .rev()
+            .map(|(id, rid)| entry(*rid, *id))
+            .collect();
+        entries.push(entry(cm_recording_id, CONSENSUS_MODULE_SERVICE_ID));
+        match self.backend.append_snapshot_entries(&entries) {
+            Ok(()) => self.events.push(ClusterEvent::SnapshotTaken {
+                leadership_term_id: p.leadership_term_id,
+                log_position: p.log_position,
+            }),
+            Err(e) => self.events.push(ClusterEvent::ElectionError(format!(
+                "snapshot not entered in the recording log: {e}"
+            ))),
+        }
+        if self.backend.control_toggle() == ToggleState::Snapshot {
+            self.backend.set_control_toggle(ToggleState::Neutral);
+        }
+        1
+    }
+
+    /// Applies newly committed log messages to the cluster state, stopping at a SNAPSHOT
+    /// action until the snapshot is taken (followers learn of it here).
     fn apply_committed(&mut self) -> usize {
-        if self.st.commit_position <= self.applied_position {
+        if self.st.commit_position <= self.applied_position
+            || self
+                .pending_snapshot
+                .as_ref()
+                .is_some_and(|p| self.applied_position >= p.log_position)
+        {
             return 0;
         }
         let messages = self
             .backend
             .read_log(self.applied_position, self.st.commit_position);
-        let n = messages.len();
+        let mut n = 0;
         for (end, bytes) in messages {
             self.state.apply(end, &bytes);
             self.applied_position = end;
+            n += 1;
+            if let Ok(aeron_sbe::cluster::Message::ClusterActionRequest(a)) =
+                aeron_sbe::cluster::Message::decode(&bytes)
+            {
+                if a.action == ClusterAction::Snapshot {
+                    if self.pending_snapshot.is_none() {
+                        self.pending_snapshot = Some(PendingSnapshot {
+                            log_position: end,
+                            leadership_term_id: a.leadership_term_id,
+                            timestamp: a.timestamp,
+                            service_recordings: BTreeMap::new(),
+                        });
+                    }
+                    break;
+                }
+            }
         }
-        n
+        n + self.try_complete_snapshot()
     }
 
     /// Leader: appends a TimerEvent for every expired timer (`TimerService.poll`).
     fn fire_timers(&mut self, now_ns: i64) -> usize {
         let now_ms = now_ns / 1_000_000;
         let mut work = 0;
+        if self.pending_snapshot.is_some() {
+            return 0;
+        }
         for correlation_id in self.state.expired_timers(now_ms) {
             let bytes = encode_timer_event(self.st.leadership_term_id, correlation_id, now_ms);
             if self.backend.append_log(&bytes).is_none() {
@@ -831,9 +1087,7 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         payload: &[u8],
         now_ns: i64,
     ) -> Result<i64, IngressError> {
-        if self.st.role != Role::Leader || self.election.is_some() {
-            return Err(IngressError::NotLeader);
-        }
+        self.check_appendable()?;
         let bytes = encode_session_message(
             self.st.leadership_term_id,
             cluster_session_id,
@@ -898,6 +1152,8 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         self.events.push(ClusterEvent::ElectionStarted {
             reason: reason.to_string(),
         });
+        // A snapshot in progress is abandoned; the action is taken again if requested.
+        self.pending_snapshot = None;
         self.st.role = Role::Follower;
         self.election = Some(Election::new(
             self.st.config,
@@ -936,6 +1192,7 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         work += self.apply_committed();
         if self.is_active_leader() {
             work += self.fire_timers(now_ns);
+            work += self.check_control_toggle(now_ns);
         }
         work
     }
