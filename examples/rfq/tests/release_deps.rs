@@ -1,4 +1,4 @@
-//! The example builds against the `v0.1.0` release crates (Req 1.1, 1.3).
+//! The example builds against the `v0.2.0` release crates (Req 1.1, 1.3).
 
 use aeron_cluster::node::ClusterNodeConfig;
 use aeron_cluster::ClusteredService;

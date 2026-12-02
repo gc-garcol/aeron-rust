@@ -1,6 +1,6 @@
 # RFQ example
 
-A Request-For-Quote server on Aeron Cluster, written in Rust on the [`v0.1.0`](https://github.com/gc-garcol/aeron-rust/releases/tag/v0.1.0)
+A Request-For-Quote server on Aeron Cluster, written in Rust on the [`v0.2.0`](https://github.com/gc-garcol/aeron-rust/releases/tag/v0.2.0)
 release crates. It is a port of the Aeron cookbook's
 [step-by-step RFQ server](https://aeron.io/docs/step-by-step-rfq-server/protocol/)
 ([upstream code](https://github.com/aeron-io/aeron-cookbook-code/tree/main/rfq)): same SBE protocol (schema id 101),
