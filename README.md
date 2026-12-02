@@ -24,6 +24,18 @@ Phase 3 highlights:
 
 Task-level detail: [`specs/aeron-rust-port/tasks.md`](specs/aeron-rust-port/tasks.md).
 
+## Usage
+
+The crates are not on crates.io; depend on them from GitHub, pinned to a release tag:
+
+```toml
+[dependencies]
+aeron-client         = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.1.0" }
+aeron-cluster-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.1.0" }
+```
+
+Any crate of the workspace can be named this way. Requires Rust `1.100.1` or newer.
+
 ## Layout
 
 | Path | Contents |
