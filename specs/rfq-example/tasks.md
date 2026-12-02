@@ -46,7 +46,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
       decode, `TooLong`/`NonAscii` errors
     - **Property 4: Fixed string validation**
     - _Requirements: 2.2, 2.3, 2.4, 2.5_
-  - [ ] 2.2 Implement all 28 messages and `Message` encode/decode
+  - [x] 2.2 Implement all 28 messages and `Message` encode/decode
     - One struct per message with offset and `BLOCK_LENGTH` constants per the Data Models table; `InstrumentsList`
       group; `Message::{template_id, encode, to_bytes, decode}`; atomic encode (nothing written on error)
     - Unit tests: each `CodecError` path (short header, wrong schema, unknown template, block too short, truncated

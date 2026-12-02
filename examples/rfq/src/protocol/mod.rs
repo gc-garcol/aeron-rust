@@ -3,7 +3,10 @@
 //! Hand-written at fixed offsets (design decision C1): every message is an 8-byte
 //! [`MessageHeader`] followed by its root block, little-endian, fields packed in schema order.
 
+mod messages;
 mod types;
+
+pub use messages::*;
 
 pub use types::{
     AcceptRfqResult, BooleanType, CancelRfqResult, Correlation, CounterRfqResult, CreateRfqResult,
