@@ -78,7 +78,8 @@ impl std::fmt::Debug for DriverCnc {
 
 impl DriverCnc {
     /// Prepares `aeron.dir` and creates `cnc.dat`:
-    /// - refuses to start if an active driver heart-beats in the directory;
+    /// - refuses to start if an active driver heart-beats in the directory, unless
+    ///   `dir_delete_on_start` is set;
     /// - otherwise removes a stale directory and recreates it;
     /// - initialises the ring, broadcast, counters (system counters first) and error log;
     /// - publishes the CnC version last to signal readiness.
@@ -88,7 +89,11 @@ impl DriverCnc {
         let now_ms = clock.time();
 
         if dir.exists() {
-            if is_driver_active(&dir, config.driver_timeout_ms, now_ms) {
+            // `dir_delete_on_start` takes the directory over unconditionally (upstream
+            // `MediaDriver.Context.dirDeleteOnStart`), e.g. after the owner was killed.
+            if !config.dir_delete_on_start
+                && is_driver_active(&dir, config.driver_timeout_ms, now_ms)
+            {
                 return Err(DriverStartError::ActiveDriver(dir));
             }
             std::fs::remove_dir_all(&dir)?;
@@ -315,6 +320,26 @@ mod tests {
         drop(handler);
         drop(driver);
         drop(cnc);
+        let restarted = DriverCnc::create(&cfg).unwrap();
+        restarted.delete_dir().unwrap();
+    }
+
+    #[test]
+    fn dir_delete_on_start_replaces_a_recently_heartbeating_directory() {
+        // A driver killed without shutdown leaves a fresh heartbeat behind (upstream
+        // `dirDeleteOnStart` skips the active-driver check).
+        let dir = temp_dir("delete-on-start");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = config(&dir);
+        let killed = DriverCnc::create(&cfg).unwrap();
+        assert!(is_driver_active(
+            &dir,
+            cfg.driver_timeout_ms,
+            SystemEpochClock.time()
+        ));
+        std::mem::forget(killed);
+
+        cfg.dir_delete_on_start = true;
         let restarted = DriverCnc::create(&cfg).unwrap();
         restarted.delete_dir().unwrap();
     }
