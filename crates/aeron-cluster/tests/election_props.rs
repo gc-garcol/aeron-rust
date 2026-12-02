@@ -1,6 +1,9 @@
 //! Election safety on the deterministic simulation: at most one leader per leadership term
-//! (Property 17, Req 22.5).
+//! (Property 17, Req 22.5) and monotonic leadership term ids (Property 18, Req 22.6).
 
+use std::collections::BTreeMap;
+
+use aeron_cluster::election::Role;
 use aeron_cluster::simulation::{Simulation, SimulationConfig};
 use proptest::prelude::*;
 
@@ -128,5 +131,48 @@ proptest! {
         }
         // Liveness sanity: once healed and restarted, the cluster converges on one leader.
         prop_assert!(sim.has_stable_leader(), "no stable leader after healing: {:?}", sim);
+    }
+
+    // Feature: aeron-rust-port, Property 18: For all sequences of successful Elections, the leadership term id increases monotonically across terms.
+    #[test]
+    fn leadership_term_id_is_monotonic(s in schedule()) {
+        let sim = run(&s);
+        // Per member, completed elections never go back to an older term (a follower may rejoin
+        // the same term after a heartbeat timeout, as upstream), and terms won as leader strictly
+        // increase.
+        for (member, elections) in sim.elections.iter().enumerate() {
+            for pair in elections.windows(2) {
+                prop_assert!(
+                    pair[1].1 >= pair[0].1,
+                    "member {}: term {} after {}", member, pair[1].1, pair[0].1
+                );
+            }
+            let led: Vec<i64> = elections
+                .iter()
+                .filter(|(_, _, role)| *role == Role::Leader)
+                .map(|(_, term, _)| *term)
+                .collect();
+            for pair in led.windows(2) {
+                prop_assert!(pair[1] > pair[0], "member {} led term {} after {}", member, pair[1], pair[0]);
+            }
+        }
+        // Cluster wide, terms first led later are higher than terms first led earlier.
+        let mut first_seen: BTreeMap<i64, i64> = BTreeMap::new();
+        for o in &sim.leader_observations {
+            first_seen.entry(o.leadership_term_id).or_insert(o.time_ns);
+        }
+        let mut by_time: Vec<(i64, i64)> = first_seen.into_iter().map(|(t, at)| (at, t)).collect();
+        by_time.sort();
+        for pair in by_time.windows(2) {
+            prop_assert!(pair[1].1 > pair[0].1, "term {} first led after term {}", pair[1].1, pair[0].1);
+        }
+        // Every completed election as leader is a term this member was observed leading.
+        for (member, elections) in sim.elections.iter().enumerate() {
+            for (_, term, role) in elections {
+                if *role == Role::Leader {
+                    prop_assert!(sim.leaders_per_term()[term].contains(&(member as i32)));
+                }
+            }
+        }
     }
 }

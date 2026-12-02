@@ -377,7 +377,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - Cluster member parsing, consensus publisher/adapter for CanvassPosition, RequestVote, Vote, NewLeadershipTerm, AppendPosition, CommitPosition, CatchupPosition, StopCatchup using SBE codecs
     - _Requirements: 22.2_
 
-- [ ] 21. Implement Election
+- [x] 21. Implement Election
   - [x] 21.1 Implement the Election state machine
     - All upstream states from INIT to CLOSED; leader heartbeat timeout triggers election; quorum vote transitions candidate to leader; monotonic leadership term id
     - _Requirements: 22.1, 22.3, 22.4, 22.6_
@@ -390,7 +390,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - **Property 17: At most one leader per leadership term**
     - **Validates: Requirements 22.5**
 
-  - [ ]* 21.4 Write property test for monotonic leadership term id
+  - [x]* 21.4 Write property test for monotonic leadership term id
     - **Property 18: Leadership term id is monotonic**
     - **Validates: Requirements 22.6**
 
