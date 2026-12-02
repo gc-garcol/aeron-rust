@@ -117,3 +117,39 @@ jobs:
           name: interop-phase2-logs
           path: target/interop-logs/
           if-no-files-found: warn
+
+  # Phase 3 interop suite (Req 22.7, 26.7, 28.3, 28.4, 28.5): the Rust cluster client against a
+  # 3-member Java cluster (echo pairs, leader stop, member restart). Runs on main only, fails
+  # the build on any interop failure and always uploads the logs.
+  interop-phase3:
+    name: interop-phase3
+    if: github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Cache upstream Aeron
+        uses: actions/cache@v4
+        with:
+          path: target/upstream
+          key: upstream-${{ runner.os }}-${{ hashFiles('reference-version.toml') }}
+      - name: Phase 3 interop suite
+        run: |
+          set -o pipefail
+          mkdir -p target/interop-logs
+          cargo test -p aeron-interop --test phase3 -- --ignored --test-threads=1 2>&1 \
+            | tee target/interop-logs/rust-interop-phase3.log
+      - name: Upload interop logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: interop-phase3-logs
+          path: target/interop-logs/
+          if-no-files-found: warn

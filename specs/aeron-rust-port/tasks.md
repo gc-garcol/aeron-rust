@@ -445,7 +445,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - 3-node cluster leader stop with new leader within 3 election timeouts; 10,000 echo pairs for Rust client with Java cluster and Java client with Rust cluster; node stop/restart/partition tests
     - _Requirements: 22.7, 26.7, 28.3_
 
-  - [ ] 26.2 Add Phase 3 interop job to CI
+  - [x] 26.2 Add Phase 3 interop job to CI
     - _Requirements: 28.4, 28.5_
 
   - [ ] 26.3 Implement networked Rust cluster node
