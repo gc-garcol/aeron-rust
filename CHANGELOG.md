@@ -6,6 +6,12 @@ workspace shares one version and is released together under the tag `v<version>`
 
 ## [Unreleased]
 
+### Fixed
+
+- **Driver**: `aeron.dir.delete.on.start` now takes over the directory even when its heartbeat is
+  recent, as upstream does. Before, restarting a cluster member within `driver_timeout` (10 s) of
+  killing it failed with `active driver detected`.
+
 ## [0.2.0] - 2026-12-02
 
 ### Fixed
