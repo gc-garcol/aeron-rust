@@ -386,7 +386,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - Seeded scheduler driving N in-memory Consensus_Module instances with randomized delivery, reordering and partitions, using an in-memory transport and archive abstraction
     - _Requirements: 22.5, 28.3_
 
-  - [ ]* 21.3 Write property test for single leader per term
+  - [x]* 21.3 Write property test for single leader per term
     - **Property 17: At most one leader per leadership term**
     - **Validates: Requirements 22.5**
 
