@@ -40,7 +40,7 @@ Task-level detail: [`specs/aeron-rust-port/tasks.md`](specs/aeron-rust-port/task
 Aeron cookbook RFQ server on the `v0.1.0` release crates. ✅ Complete: codec, engine, clustered service with snapshots, `rfq_node`/`rfq_admin`, 143 tests including end-to-end on a real 3-member cluster.
 
 **Archive unclean-stop recovery**: the Archive repairs recordings left without a stop position by a crash, so a
-restarted cluster can extend and replicate its log. 🚧 In progress: stop-position recovery walk with torn-fragment repair (1), `Catalog::refresh_catalog` (2.1).
+restarted cluster can extend and replicate its log. 🚧 In progress: stop-position recovery walk with torn-fragment repair (1), `Catalog::refresh_catalog` with property tests (2).
 
 ## Usage
 
