@@ -50,7 +50,7 @@ Requires Rust `1.100.1` or newer.
 
 ```toml
 [dependencies]
-aeron-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.1.0" }
+aeron-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.0" }
 ```
 
 | To | Add |
