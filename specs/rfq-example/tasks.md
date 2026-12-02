@@ -105,7 +105,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
     - **Property 12: Disabling an instrument cancels its live RFQs**
     - _Requirements: 4.2, 6.1-6.5, 7.1-7.4, 8.1-8.3, 9.1-9.3, 10.1-10.4, 11.1-11.3, 12.1-12.5, 13.1-13.4, 18.1, 18.2_
 
-- [ ] 4. Checkpoint - Ensure all tests pass
+- [x] 4. Checkpoint - Ensure all tests pass
   - Run the full gate; review that every result code of every command has a unit test (Req 18.2).
 
 - [ ] 5. Implement the clustered service and snapshots
