@@ -36,7 +36,7 @@ Phase 3 highlights:
 Task-level detail: [`specs/aeron-rust-port/tasks.md`](specs/aeron-rust-port/tasks.md).
 
 **RFQ example** ([`examples/rfq`](examples/rfq), spec [`specs/rfq-example`](specs/rfq-example/tasks.md)): port of the
-Aeron cookbook RFQ server on the `v0.1.0` release crates. 🚧 In progress: wire codec for all 28 messages (task 2.2 of 9).
+Aeron cookbook RFQ server on the `v0.1.0` release crates. 🚧 In progress: wire codec checked against the upstream schema (task 2.3 of 9).
 
 ## Usage
 

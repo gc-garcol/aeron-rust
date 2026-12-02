@@ -52,7 +52,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
     - Unit tests: each `CodecError` path (short header, wrong schema, unknown template, block too short, truncated
       body, truncated group, bad group block length, bad enum, non-ASCII), longer block from a newer version skipped
     - _Requirements: 2.1, 2.2, 2.5, 2.6, 2.7, 2.8_
-  - [ ] 2.3 Write schema-derived layout tests
+  - [x] 2.3 Write schema-derived layout tests
     - Parse `schema/protocol-codecs.xml` with roxmltree; assert template ids, block lengths, field offsets/sizes and
       enum values of the codec equal the schema's; hand-checked byte vectors for `CreateRfqCommand`,
       `InstrumentsList` (2 entries), `RfqQuotedEvent` and `CreateRfqConfirmEvent`
