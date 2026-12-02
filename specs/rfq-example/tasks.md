@@ -76,7 +76,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
       `RfqEngine::new`, add/set-flag/list handlers with Reply effects; list sorted by cusip
     - Unit tests for each handler and reply; **Property 20: Instrument registry**
     - _Requirements: 3.1, 5.1, 5.2, 5.3, 5.5, 5.6_
-  - [ ] 3.3 Implement create, quote and cancel
+  - [x] 3.3 Implement create, quote and cancel
     - Validation orders of Req 6.1, 7.1, 11.1; id counter; success effects (Reply, Broadcast, Schedule/CancelTimer)
     - Unit tests: one per result code of `CreateRfqResult`, `QuoteRfqResult`, `CancelRfqResult` with setups that pass
       every earlier check; first RFQ id 1; failed create consumes no id; `RfqQuotedEvent` real user ids (D6); cancel

@@ -7,7 +7,7 @@ mod instruments;
 mod rfq;
 mod users;
 
-pub use engine::{Command, Effect, RfqEngine};
+pub use engine::{expiry_timer_id, Command, Effect, RfqEngine, FAILED_RFQ_ID};
 pub use instruments::{Instrument, Instruments};
 pub use rfq::{Rfq, RfqState, NULL_PRICE, NULL_USER};
 pub use users::{is_valid_user, VALID_USERS};
