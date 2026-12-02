@@ -305,7 +305,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - Corrupt header and invalid checksum refuse startup
     - _Requirements: 18.5_
 
-- [ ] 14. Implement Archive conductor, recording and replay
+- [x] 14. Implement Archive conductor, recording and replay
   - [x] 14.1 Implement Archive context, `ArchiveConductor` and control sessions
     - Control request subscription, control session lifecycle, SBE-based ControlResponse and RecordingSignalEvent, pluggable authenticator with challenge/response
     - _Requirements: 20.1, 20.5_
@@ -326,7 +326,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - **Property 15: Replay round-trip**
     - **Validates: Requirements 19.6**
 
-  - [ ]* 14.6 Write unit tests for replay validation
+  - [x]* 14.6 Write unit tests for replay validation
     - Out-of-range and non-frame-aligned start positions return ERROR
     - _Requirements: 19.4_
 
