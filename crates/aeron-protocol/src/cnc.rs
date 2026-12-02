@@ -348,6 +348,14 @@ impl CncFile {
     /// Maps an existing CnC file and validates its version and length.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CncError> {
         let mapped = MappedBuffer::open(path)?;
+        // A driver may have created the file but not sized it yet: report it as too short
+        // (retryable) rather than building a view over less than the metadata.
+        if mapped.capacity() < META_DATA_LENGTH {
+            return Err(CncError::TooShort {
+                actual: mapped.capacity(),
+                required: META_DATA_LENGTH,
+            });
+        }
         let file = Self { mapped };
         let view = file.view();
         let version = view.cnc_version();
@@ -450,5 +458,17 @@ mod tests {
         );
         drop(cnc);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn open_of_a_file_still_being_created_is_an_error_not_a_panic() {
+        // A driver creates cnc.dat before sizing it (the Java driver does); a client racing
+        // it must see a retryable error.
+        let path = std::env::temp_dir().join(format!("aeron-cnc-empty-{}.dat", std::process::id()));
+        for length in [0usize, 1, META_DATA_LENGTH - 1] {
+            std::fs::write(&path, vec![0u8; length]).unwrap();
+            assert!(CncFile::open(&path).is_err(), "length {length}");
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }
