@@ -14,6 +14,10 @@ use crate::consensus_module::{
     ClusterEvent, ConsensusModuleConfig, ConsensusModuleCore, LogBackend,
 };
 use crate::election::{ElectionConfig, FollowerJoin, ReplicationStatus, Role, TermEntry};
+use crate::service::{ClusteredService, ClusteredServiceContainer, Egress};
+
+/// Creates the service with `service_id` for `member_id`.
+pub type ServiceFactory = Rc<dyn Fn(i32, i32) -> Box<dyn ClusteredService>>;
 
 /// SplitMix64: small, fast and reproducible.
 #[derive(Debug, Clone)]
@@ -565,6 +569,11 @@ pub struct Simulation {
     /// restart recovers the commit position from storage and starts a new list).
     pub commit_history: Vec<Vec<Vec<(i64, i64)>>>,
     pub errors: Vec<(i32, String)>,
+    service_factory: Option<(usize, ServiceFactory)>,
+    /// Service containers per member, by service id.
+    services: Vec<Vec<ClusteredServiceContainer>>,
+    /// Egress sent by leaders' services: `(member, egress)`.
+    pub egress: Vec<(i32, Egress)>,
 }
 
 impl std::fmt::Debug for Simulation {
@@ -578,6 +587,19 @@ impl std::fmt::Debug for Simulation {
 
 impl Simulation {
     pub fn new(config: SimulationConfig) -> Self {
+        Self::build(config, None)
+    }
+
+    /// A cluster whose members each run `service_count` services (service ids `0..n`).
+    pub fn with_services(
+        config: SimulationConfig,
+        service_count: usize,
+        factory: impl Fn(i32, i32) -> Box<dyn ClusteredService> + 'static,
+    ) -> Self {
+        Self::build(config, Some((service_count, Rc::new(factory))))
+    }
+
+    fn build(config: SimulationConfig, service_factory: Option<(usize, ServiceFactory)>) -> Self {
         let n = config.member_count;
         let spec = (0..n)
             .map(|i| format!("{i},sim:{i}:1,sim:{i}:2,sim:{i}:3,sim:{i}:4,sim:{i}:5"))
@@ -619,6 +641,9 @@ impl Simulation {
             leader_observations: Vec::new(),
             commit_history: vec![vec![Vec::new()]; n],
             errors: Vec::new(),
+            service_factory,
+            services: (0..n).map(|_| Vec::new()).collect(),
+            egress: Vec::new(),
         };
         for i in 0..n as i32 {
             sim.start_node(i);
@@ -655,6 +680,53 @@ impl Simulation {
             base,
             now,
         ));
+        // Services start empty and replay the member's log from the beginning.
+        self.services[id as usize] = match &self.service_factory {
+            Some((count, factory)) => (0..*count as i32)
+                .map(|service_id| {
+                    ClusteredServiceContainer::new(id, service_id, factory(id, service_id))
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+    }
+
+    /// The service containers of `member` (empty while crashed).
+    pub fn services(&self, member: i32) -> &[ClusteredServiceContainer] {
+        &self.services[member as usize]
+    }
+
+    /// Delivers committed log to every service, then hands their requests to the module.
+    fn run_services(&mut self, now: i64) {
+        for (i, containers) in self.services.iter_mut().enumerate() {
+            let Some(node) = self.nodes[i].as_mut() else {
+                continue;
+            };
+            let commit = node.commit_position();
+            for c in containers.iter_mut() {
+                if node.election_state().is_none() {
+                    c.set_role(node.role());
+                }
+                if commit > c.log_position() {
+                    let messages = node.committed_messages(c.log_position());
+                    c.on_committed_log(&messages, commit);
+                }
+                for request in c.take_requests() {
+                    node.on_service_request(&request, now);
+                }
+                self.egress
+                    .extend(c.take_egress().into_iter().map(|e| (i as i32, e)));
+            }
+        }
+    }
+
+    /// Leader: opens a client session (SessionOpenEvent); returns its cluster session id.
+    pub fn open_session(&mut self, member: i32, response_channel: &str) -> Option<i64> {
+        let now = self.now_ns();
+        self.nodes[member as usize]
+            .as_mut()?
+            .open_session(0, 102, response_channel, &[], now)
+            .ok()
     }
 
     pub fn now_ns(&self) -> i64 {
@@ -681,6 +753,7 @@ impl Simulation {
     /// Stops a member; its storage survives.
     pub fn crash(&mut self, id: i32) {
         self.nodes[id as usize] = None;
+        self.services[id as usize].clear();
         let mut w = self.world.borrow_mut();
         w.crashed.push(id);
         w.links.insert(id, MemberLinks::default());
@@ -735,6 +808,7 @@ impl Simulation {
                 node.on_message(&mut out, &message, now);
             }
         }
+        self.run_services(now);
         self.observe(now);
     }
 

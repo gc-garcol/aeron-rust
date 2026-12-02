@@ -415,7 +415,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
   - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 24. Implement Clustered Service Container, snapshots and sessions
-  - [ ] 24.1 Implement `ClusteredService` trait and `ClusteredServiceContainer`
+  - [x] 24.1 Implement `ClusteredService` trait and `ClusteredServiceContainer`
     - Callbacks (start, session open/close, session message, timer, take snapshot, role change, terminate, new leadership term); timer scheduling/cancel, session offer, cluster time and log position; deliver only up to Commit_Position; discard egress when not leader with success result; multiple services by service id
     - _Requirements: 25.1, 25.2, 25.3, 25.4, 25.5_
 

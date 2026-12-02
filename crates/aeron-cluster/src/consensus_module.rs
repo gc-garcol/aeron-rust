@@ -9,6 +9,10 @@
 use crate::cluster_member::{
     has_active_quorum, quorum_position_in_term, ClusterMember, NULL_POSITION, NULL_VALUE,
 };
+use crate::cluster_state::{
+    encode_session_close_event, encode_session_open_event, encode_timer_event, ClusterState,
+    CmSession,
+};
 use crate::consensus::{
     ConsensusMessage, ConsensusPublisher, ConsensusTransport, APPEND_POSITION_FLAG_NONE,
 };
@@ -16,7 +20,8 @@ use crate::election::{
     is_leader_heartbeat_timeout, Election, ElectionConfig, ElectionError, ElectionHost, ElectionIo,
     ElectionState, FollowerJoin, ReplayedTermEvent, ReplicationStatus, Role, TermEntry,
 };
-use aeron_sbe::cluster::{BooleanType, NewLeadershipTerm};
+use crate::service::ServiceRequest;
+use aeron_sbe::cluster::{BooleanType, CloseReason, NewLeadershipTerm};
 
 /// The member's log and persistent state (archive recording, log publication and
 /// subscription, recording log and node state file in production).
@@ -198,6 +203,8 @@ pub enum IngressError {
     NotLeader,
     #[error("log back pressured")]
     BackPressured,
+    #[error("unknown session")]
+    UnknownSession,
 }
 
 /// Encodes a log message: SessionMessageHeader then the payload (`LogPublisher.appendMessage`).
@@ -251,6 +258,9 @@ pub struct ConsensusModuleCore<B: LogBackend> {
     events: Vec<ClusterEvent>,
     /// State transitions of the last completed election.
     last_election_transitions: Vec<(ElectionState, ElectionState, String)>,
+    /// Sessions and timers, derived from the log up to `applied_position`.
+    state: ClusterState,
+    applied_position: i64,
 }
 
 impl<B: LogBackend + std::fmt::Debug> std::fmt::Debug for ConsensusModuleCore<B> {
@@ -645,7 +655,133 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
                 reason: "node startup".into(),
             }],
             last_election_transitions: Vec::new(),
+            state: ClusterState::new(),
+            applied_position: 0,
         }
+    }
+
+    /// Sessions, timers and the session id sequence.
+    pub fn cluster_state(&self) -> &ClusterState {
+        &self.state
+    }
+    /// Log position up to which the committed log was applied to [`cluster_state`](Self::cluster_state).
+    pub fn applied_position(&self) -> i64 {
+        self.applied_position
+    }
+
+    fn is_active_leader(&self) -> bool {
+        self.st.role == Role::Leader && self.election.is_none()
+    }
+
+    /// Leader: opens a client session by appending a SessionOpenEvent; returns its cluster
+    /// session id.
+    pub fn open_session(
+        &mut self,
+        correlation_id: i64,
+        response_stream_id: i32,
+        response_channel: &str,
+        encoded_principal: &[u8],
+        now_ns: i64,
+    ) -> Result<i64, IngressError> {
+        if !self.is_active_leader() {
+            return Err(IngressError::NotLeader);
+        }
+        let now_ms = now_ns / 1_000_000;
+        let mut session = CmSession {
+            id: self.state.next_session_id,
+            correlation_id,
+            response_stream_id,
+            response_channel: response_channel.to_string(),
+            encoded_principal: encoded_principal.to_vec(),
+            opened_log_position: 0,
+            time_of_last_activity_ms: now_ms,
+        };
+        let bytes = encode_session_open_event(self.st.leadership_term_id, &session, now_ms);
+        let position = self
+            .backend
+            .append_log(&bytes)
+            .ok_or(IngressError::BackPressured)?;
+        session.opened_log_position = position;
+        self.state.next_session_id += 1;
+        self.state.sessions.insert(session.id, session.clone());
+        Ok(session.id)
+    }
+
+    /// Leader: closes a client session by appending a SessionCloseEvent.
+    pub fn close_session(
+        &mut self,
+        cluster_session_id: i64,
+        reason: CloseReason,
+        now_ns: i64,
+    ) -> Result<i64, IngressError> {
+        if !self.is_active_leader() {
+            return Err(IngressError::NotLeader);
+        }
+        if !self.state.sessions.contains_key(&cluster_session_id) {
+            return Err(IngressError::UnknownSession);
+        }
+        let bytes = encode_session_close_event(
+            self.st.leadership_term_id,
+            cluster_session_id,
+            reason,
+            now_ns / 1_000_000,
+        );
+        let position = self
+            .backend
+            .append_log(&bytes)
+            .ok_or(IngressError::BackPressured)?;
+        self.state.sessions.remove(&cluster_session_id);
+        Ok(position)
+    }
+
+    /// A request from a service of this member (`ServiceAdapter`). Every member schedules
+    /// timers (a new leader fires the ones still pending); only the leader closes sessions.
+    pub fn on_service_request(&mut self, request: &ServiceRequest, now_ns: i64) {
+        match *request {
+            ServiceRequest::ScheduleTimer {
+                correlation_id,
+                deadline,
+            } => {
+                self.state.timers.insert(correlation_id, deadline);
+            }
+            ServiceRequest::CancelTimer { correlation_id } => {
+                self.state.timers.remove(&correlation_id);
+            }
+            ServiceRequest::CloseSession { cluster_session_id } => {
+                let _ = self.close_session(cluster_session_id, CloseReason::ServiceAction, now_ns);
+            }
+        }
+    }
+
+    /// Applies newly committed log messages to the cluster state.
+    fn apply_committed(&mut self) -> usize {
+        if self.st.commit_position <= self.applied_position {
+            return 0;
+        }
+        let messages = self
+            .backend
+            .read_log(self.applied_position, self.st.commit_position);
+        let n = messages.len();
+        for (end, bytes) in messages {
+            self.state.apply(end, &bytes);
+            self.applied_position = end;
+        }
+        n
+    }
+
+    /// Leader: appends a TimerEvent for every expired timer (`TimerService.poll`).
+    fn fire_timers(&mut self, now_ns: i64) -> usize {
+        let now_ms = now_ns / 1_000_000;
+        let mut work = 0;
+        for correlation_id in self.state.expired_timers(now_ms) {
+            let bytes = encode_timer_event(self.st.leadership_term_id, correlation_id, now_ms);
+            if self.backend.append_log(&bytes).is_none() {
+                break;
+            }
+            self.state.timers.remove(&correlation_id);
+            work += 1;
+        }
+        work
     }
 
     pub fn member_id(&self) -> i32 {
@@ -796,6 +932,10 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         match self.st.role {
             Role::Leader => work += self.leader_duty(transport, now_ns),
             _ => work += self.follower_duty(transport, now_ns),
+        }
+        work += self.apply_committed();
+        if self.is_active_leader() {
+            work += self.fire_timers(now_ns);
         }
         work
     }
