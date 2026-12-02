@@ -144,6 +144,7 @@ Threading_Mode governs how `DC`, `SND`, `RCV` map to OS threads: DEDICATED gives
 ### aeron-cluster / aeron-cluster-client
 
 - **ConsensusModule** (Req 22-24): Election state machine, log replication + commit by quorum, snapshotting + Recording_Log.
+  The consensus logic is sans-I/O: `ConsensusModuleCore` runs the Election and the leader/follower duties over two traits, `ConsensusTransport` (consensus messages) and `LogBackend` (the member's log recording, log publication/subscription, replay, replication, Recording_Log and node state). The deterministic simulation supplies in-memory implementations (Properties 17-21); a cluster node supplies Aeron publications/subscriptions and records the log through the local Archive.
 - **ClusteredServiceContainer** (Req 25): hosts Clustered_Services, delivers committed messages, provides timer/session/time APIs.
 - **AeronCluster** (Req 26): Ingress/Egress client with leader failover.
 

@@ -395,7 +395,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - **Validates: Requirements 22.6**
 
 - [ ] 22. Implement log replication and commit
-  - [ ] 22.1 Implement leader log append and quorum commit
+  - [x] 22.1 Implement leader log append and quorum commit
     - Sequence Ingress as SessionMessageHeader with leader timestamp, record log via local Archive, follower AppendPosition, leader quorum commit and CommitPosition broadcast
     - _Requirements: 23.1, 23.2, 23.3, 23.4, 23.5_
 

@@ -191,7 +191,9 @@ pub trait ElectionHost {
         is_leader_startup: bool,
         now_ns: i64,
     ) -> FollowerJoin;
-    fn catchup_poll(&mut self, limit_position: i64, now_ns: i64) -> usize;
+    /// Polls the catch-up log; an error ends the election (`no catchup progress`, image
+    /// closed).
+    fn catchup_poll(&mut self, limit_position: i64, now_ns: i64) -> Result<usize, String>;
     fn is_catchup_near_live(&self, position: i64) -> bool;
     fn has_live_log_destination(&self) -> bool;
     fn add_live_log_destination(&mut self);
@@ -1183,7 +1185,10 @@ impl Election {
     }
 
     fn follower_catchup(&mut self, io: &mut ElectionIo<'_>, now_ns: i64) -> Step {
-        let mut work = io.host.catchup_poll(self.notified_commit_position, now_ns);
+        let mut work = io
+            .host
+            .catchup_poll(self.notified_commit_position, now_ns)
+            .map_err(ElectionError)?;
         if !io.host.has_live_log_destination()
             && io.host.is_catchup_near_live(
                 self.catchup_join_position

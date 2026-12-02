@@ -25,11 +25,19 @@ pub trait LogBackend {
     fn log_recording_id(&self) -> i64;
     /// Position recorded locally.
     fn append_position(&self) -> i64;
+    /// Committed position recovered at startup (`RecoveryPlan.committedLogPosition`): the
+    /// last term's committed log position, else the latest snapshot position, else 0.
+    fn recovered_commit_position(&self) -> i64;
     /// Leader: opens the log publication for `leadership_term_id` at `position`; returns its
     /// session id.
     fn add_log_publication(&mut self, leadership_term_id: i64, position: i64) -> i32;
     /// Closes the log publication and follower subscription of the previous term.
     fn disconnect_log(&mut self);
+    /// Leader: appends one message to the log publication (recorded by the local archive);
+    /// returns the position after it, or `None` when back pressured or not publishing.
+    fn append_log(&mut self, message: &[u8]) -> Option<i64>;
+    /// Messages recorded in `[from, to)` as `(position after the message, message)`.
+    fn read_log(&self, from_position: i64, to_position: i64) -> Vec<(i64, Vec<u8>)>;
     fn start_log_replay(&mut self, from_position: i64, to_position: i64);
     fn poll_log_replay(&mut self) -> (usize, Option<i64>);
     fn stop_log_replay(&mut self);
@@ -47,6 +55,8 @@ pub trait LogBackend {
     fn try_join_log_as_follower(&mut self, log_session_id: i32) -> FollowerJoin;
     /// Follower: records leader log data received since the last poll; returns the work.
     fn poll_follower_log(&mut self) -> usize;
+    /// Follower: the joined log image went away (leader gone or unreachable).
+    fn is_follower_image_closed(&self) -> bool;
     fn truncate_log(&mut self, leadership_term_id: i64, position: i64);
     /// Recording log `ensureCoherent`.
     #[allow(clippy::too_many_arguments)]
@@ -90,6 +100,38 @@ struct CmState {
     time_of_last_log_update_ns: i64,
     initial_term_base_log_position: i64,
     replaying: bool,
+    /// Last append position reported to the leader.
+    last_appended_position: i64,
+    time_of_last_catchup_progress_ns: i64,
+}
+
+/// Why an ingress message was not appended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum IngressError {
+    #[error("not the leader")]
+    NotLeader,
+    #[error("log back pressured")]
+    BackPressured,
+}
+
+/// Encodes a log message: SessionMessageHeader then the payload (`LogPublisher.appendMessage`).
+pub fn encode_session_message(
+    leadership_term_id: i64,
+    cluster_session_id: i64,
+    timestamp: i64,
+    payload: &[u8],
+) -> Vec<u8> {
+    let header = aeron_sbe::cluster::SessionMessageHeader {
+        leadership_term_id,
+        cluster_session_id,
+        timestamp,
+    };
+    let mut bytes = Vec::with_capacity(32 + payload.len());
+    header
+        .encode(&mut bytes)
+        .expect("fixed length header encodes");
+    bytes.extend_from_slice(payload);
+    bytes
 }
 
 /// What happened in the cluster, for observers (tests, the simulation, counters).
@@ -210,8 +252,28 @@ impl<B: LogBackend> ElectionHost for HostView<'_, B> {
         }
         0
     }
-    fn append_new_leadership_term_event(&mut self, _now_ns: i64) -> bool {
-        true
+    fn append_new_leadership_term_event(&mut self, now_ns: i64) -> bool {
+        // As upstream, the new leader's first log message records the term (Req 23.1).
+        let term_base = self
+            .backend
+            .find_term_entry(self.st.leadership_term_id)
+            .map(|e| e.term_base_log_position)
+            .unwrap_or(0);
+        let event = aeron_sbe::cluster::NewLeadershipTermEvent {
+            leadership_term_id: self.st.leadership_term_id,
+            log_position: self.backend.append_position(),
+            timestamp: self.timestamp(now_ns),
+            term_base_log_position: term_base,
+            leader_member_id: self.st.member_id,
+            log_session_id: self.st.log_session_id,
+            time_unit: aeron_sbe::cluster::ClusterTimeUnit::Millis,
+            app_version: self.st.config.app_version,
+        };
+        let mut bytes = Vec::with_capacity(64);
+        event
+            .encode(&mut bytes)
+            .expect("fixed length message encodes");
+        self.backend.append_log(&bytes).is_some()
     }
     fn election_complete(
         &mut self,
@@ -263,7 +325,9 @@ impl<B: LogBackend> ElectionHost for HostView<'_, B> {
     fn resolved_catchup_endpoint(&mut self, configured: &str) -> Option<String> {
         Some(configured.to_string())
     }
-    fn catchup_initiated(&mut self, _now_ns: i64) {}
+    fn catchup_initiated(&mut self, now_ns: i64) {
+        self.st.time_of_last_catchup_progress_ns = now_ns;
+    }
     fn try_join_log_as_follower(
         &mut self,
         log_session_id: i32,
@@ -272,13 +336,31 @@ impl<B: LogBackend> ElectionHost for HostView<'_, B> {
     ) -> FollowerJoin {
         self.backend.try_join_log_as_follower(log_session_id)
     }
-    fn catchup_poll(&mut self, limit_position: i64, _now_ns: i64) -> usize {
+    fn catchup_poll(&mut self, limit_position: i64, now_ns: i64) -> Result<usize, String> {
+        let before = self.backend.append_position();
         let work = self.backend.poll_follower_log();
-        let position = self.backend.append_position().min(limit_position);
+        let after = self.backend.append_position();
+        if work == 0 && self.backend.is_follower_image_closed() {
+            return Err(format!(
+                "unexpected image close during catchup: position={after}"
+            ));
+        }
+        if after > before {
+            self.st.time_of_last_catchup_progress_ns = now_ns;
+        }
+        let position = after.min(limit_position);
         if position > self.st.commit_position {
             self.st.commit_position = position;
         }
-        work
+        if now_ns
+            > self.st.time_of_last_catchup_progress_ns + self.st.config.leader_heartbeat_timeout_ns
+        {
+            return Err(format!(
+                "no catchup progress: commitPosition={} limitPosition={limit_position} appendPosition={after}",
+                self.st.commit_position
+            ));
+        }
+        Ok(work)
     }
     fn is_catchup_near_live(&self, _position: i64) -> bool {
         true
@@ -356,6 +438,7 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         now_ns: i64,
     ) -> Self {
         let append_position = backend.append_position();
+        let committed = backend.recovered_commit_position().min(append_position);
         let st = CmState {
             member_id: config.member_id,
             config: config.election,
@@ -363,12 +446,14 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
             leadership_term_id,
             leader_member_id: None,
             log_session_id: -1,
-            commit_position: append_position,
+            commit_position: committed,
             notified_commit_position: 0,
             time_of_last_leader_update_ns: now_ns,
             time_of_last_log_update_ns: now_ns,
             initial_term_base_log_position: term_base_log_position,
             replaying: false,
+            last_appended_position: NULL_POSITION,
+            time_of_last_catchup_progress_ns: now_ns,
         };
         let election = Election::new(
             config.election,
@@ -376,7 +461,7 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
             NULL_VALUE as i32,
             leadership_term_id,
             term_base_log_position,
-            append_position,
+            committed,
             append_position,
             config.member_id,
             now_ns,
@@ -426,6 +511,34 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
     pub fn backend_mut(&mut self) -> &mut B {
         &mut self.backend
     }
+    /// Leader: sequences an ingress message into the log as a SessionMessageHeader with the
+    /// leader's timestamp (Req 23.1); returns the log position after it.
+    pub fn offer_ingress(
+        &mut self,
+        cluster_session_id: i64,
+        payload: &[u8],
+        now_ns: i64,
+    ) -> Result<i64, IngressError> {
+        if self.st.role != Role::Leader || self.election.is_some() {
+            return Err(IngressError::NotLeader);
+        }
+        let bytes = encode_session_message(
+            self.st.leadership_term_id,
+            cluster_session_id,
+            now_ns / 1_000_000,
+            payload,
+        );
+        self.backend
+            .append_log(&bytes)
+            .ok_or(IngressError::BackPressured)
+    }
+
+    /// Committed log messages after `from_position` (for services and tests).
+    pub fn committed_messages(&self, from_position: i64) -> Vec<(i64, Vec<u8>)> {
+        self.backend
+            .read_log(from_position, self.st.commit_position)
+    }
+
     /// Events since the last call.
     pub fn take_events(&mut self) -> Vec<ClusterEvent> {
         std::mem::take(&mut self.events)
@@ -563,8 +676,9 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
                 .push(ClusterEvent::CommitPosition { position: commit });
             work += 1;
         }
-        if now_ns
-            >= self.st.time_of_last_log_update_ns + self.st.config.leader_heartbeat_interval_ns
+        if append_position != self.st.last_appended_position
+            || now_ns
+                >= self.st.time_of_last_log_update_ns + self.st.config.leader_heartbeat_interval_ns
         {
             if let Some(leader) = self.st.leader_member_id {
                 if ConsensusPublisher.append_position(
@@ -576,6 +690,7 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
                     APPEND_POSITION_FLAG_NONE,
                 ) {
                     self.st.time_of_last_log_update_ns = now_ns;
+                    self.st.last_appended_position = append_position;
                     work += 1;
                 }
             }

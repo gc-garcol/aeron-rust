@@ -75,6 +75,9 @@ struct MemberLinks {
     publication: Option<LogPublication>,
     /// Follower subscription: the log session it follows and whether it joined.
     subscription: Option<(i32, Option<i32>)>,
+    /// The subscription has a catch-up destination: the leader replays its archived log
+    /// from this member's position, so the image joins there.
+    catchup: bool,
     replay_to: Option<i64>,
     replication: Option<(i32, i64)>,
 }
@@ -185,6 +188,14 @@ impl LogBackend for SimBackend {
     fn append_position(&self) -> i64 {
         self.world.borrow().storage[&self.member_id].append_position
     }
+    fn recovered_commit_position(&self) -> i64 {
+        self.world.borrow().storage[&self.member_id]
+            .terms
+            .last()
+            .map(|t| t.log_position)
+            .filter(|p| *p != NULL_POSITION)
+            .unwrap_or(0)
+    }
     fn add_log_publication(&mut self, _leadership_term_id: i64, _position: i64) -> i32 {
         let mut w = self.world.borrow_mut();
         w.next_session_id += 1;
@@ -198,6 +209,36 @@ impl LogBackend for SimBackend {
         let links = w.links.entry(self.member_id).or_default();
         links.publication = None;
         links.subscription = None;
+        links.catchup = false;
+    }
+    fn append_log(&mut self, message: &[u8]) -> Option<i64> {
+        let mut w = self.world.borrow_mut();
+        w.links.get(&self.member_id)?.publication?;
+        let term = w.storage[&self.member_id]
+            .terms
+            .last()
+            .map(|t| t.leadership_term_id)
+            .unwrap_or(NULL_VALUE);
+        let s = w.storage.get_mut(&self.member_id)?;
+        // A data frame: 32-byte header plus the message, 32-byte aligned.
+        let length = (32 + message.len() as i64 + 31) / 32 * 32;
+        let position = s.append_position;
+        s.entries.push(LogEntry {
+            position,
+            length,
+            leadership_term_id: term,
+            payload: message.to_vec(),
+        });
+        s.append_position = position + length;
+        Some(s.append_position)
+    }
+    fn read_log(&self, from_position: i64, to_position: i64) -> Vec<(i64, Vec<u8>)> {
+        self.world.borrow().storage[&self.member_id]
+            .entries
+            .iter()
+            .filter(|e| e.position >= from_position && e.position + e.length <= to_position)
+            .map(|e| (e.position + e.length, e.payload.clone()))
+            .collect()
     }
     fn start_log_replay(&mut self, _from: i64, to: i64) {
         self.world
@@ -250,13 +291,11 @@ impl LogBackend for SimBackend {
             l.replication = None;
         }
     }
-    fn add_follower_log_subscription(&mut self, log_session_id: i32, _catchup: bool) {
-        self.world
-            .borrow_mut()
-            .links
-            .entry(self.member_id)
-            .or_default()
-            .subscription = Some((log_session_id, None));
+    fn add_follower_log_subscription(&mut self, log_session_id: i32, catchup: bool) {
+        let mut w = self.world.borrow_mut();
+        let links = w.links.entry(self.member_id).or_default();
+        links.subscription = Some((log_session_id, None));
+        links.catchup = catchup;
     }
     fn has_follower_log_subscription(&self) -> bool {
         self.world
@@ -278,8 +317,14 @@ impl LogBackend for SimBackend {
         if !w.connected(leader, self.member_id) {
             return FollowerJoin::NoImage;
         }
-        // An image joins at the publication's current position.
-        let join_position = w.storage[&leader].append_position;
+        // A live image joins at the publication's current position; a catch-up image at this
+        // member's position, where the leader's archive replay starts.
+        let catchup = w.links.get(&self.member_id).is_some_and(|l| l.catchup);
+        let join_position = if catchup {
+            w.storage[&self.member_id].append_position
+        } else {
+            w.storage[&leader].append_position
+        };
         if join_position != w.storage[&self.member_id].append_position {
             return FollowerJoin::Pending { join_position };
         }
@@ -298,6 +343,15 @@ impl LogBackend for SimBackend {
             return 0;
         }
         w.copy_log(leader, self.member_id, i64::MAX)
+    }
+    fn is_follower_image_closed(&self) -> bool {
+        let w = self.world.borrow();
+        let Some((session, Some(leader))) =
+            w.links.get(&self.member_id).and_then(|l| l.subscription)
+        else {
+            return false;
+        };
+        !w.connected(leader, self.member_id) || w.leader_of_session(session) != Some(leader)
     }
     fn truncate_log(&mut self, _leadership_term_id: i64, position: i64) {
         let mut w = self.world.borrow_mut();
@@ -719,22 +773,18 @@ impl Simulation {
         by_term
     }
 
-    /// Appends an entry to `member`'s log as if published by its log publication (used by
-    /// later tasks for ingress).
-    pub fn append_to_log(&mut self, member: i32, payload: Vec<u8>) -> Option<i64> {
-        let term = self.node(member)?.leadership_term_id();
-        let mut w = self.world.borrow_mut();
-        let s = w.storage.get_mut(&member)?;
-        let length = (32 + payload.len() as i64 + 31) / 32 * 32;
-        let position = s.append_position;
-        s.entries.push(LogEntry {
-            position,
-            length,
-            leadership_term_id: term,
-            payload,
-        });
-        s.append_position = position + length;
-        Some(s.append_position)
+    /// Leader ingress: sequences `payload` into the leader's log (Req 23.1).
+    pub fn offer_ingress(
+        &mut self,
+        member: i32,
+        cluster_session_id: i64,
+        payload: &[u8],
+    ) -> Option<i64> {
+        let now = self.now_ns();
+        self.nodes[member as usize]
+            .as_mut()?
+            .offer_ingress(cluster_session_id, payload, now)
+            .ok()
     }
 }
 

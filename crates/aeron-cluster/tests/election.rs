@@ -136,8 +136,8 @@ impl ElectionHost for Host {
     fn try_join_log_as_follower(&mut self, _: i32, _: bool, _: i64) -> FollowerJoin {
         FollowerJoin::Joined { join_position: 0 }
     }
-    fn catchup_poll(&mut self, _: i64, _: i64) -> usize {
-        0
+    fn catchup_poll(&mut self, _: i64, _: i64) -> Result<usize, String> {
+        Ok(0)
     }
     fn is_catchup_near_live(&self, _: i64) -> bool {
         true
