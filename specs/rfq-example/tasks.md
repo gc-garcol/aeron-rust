@@ -109,7 +109,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
   - Run the full gate; review that every result code of every command has a unit test (Req 18.2).
 
 - [ ] 5. Implement the clustered service and snapshots
-  - [ ] 5.1 Implement `RfqService` and its effect application
+  - [x] 5.1 Implement `RfqService` and its effect application
     - `ClusteredService` impl per the design; decode → `Command` → engine → apply; Reply only to sender, Broadcast to
       all sessions ascending; diagnostics; no role branching
     - `tests/common/fake_cluster.rs` (`FakeCluster: Cluster` recording offers and timer requests)

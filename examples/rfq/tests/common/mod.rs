@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod cmd;
+pub mod fake_cluster;
 pub mod gen;
 pub mod log;
 pub mod oracle;
