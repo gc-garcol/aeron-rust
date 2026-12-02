@@ -52,43 +52,57 @@ fn run(cmd: &mut Command, what: &str, log: Option<&Path>) -> io::Result<()> {
     Ok(())
 }
 
-fn download(url: &str, to: &Path) -> io::Result<()> {
+/// Downloads the first of `urls` that succeeds into `to`. Each URL is retried with a growing
+/// backoff because CI runners share IPs and Maven Central answers bursts with HTTP 429.
+fn download(urls: &[String], to: &Path) -> io::Result<()> {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let partial = to.with_extension("partial");
-    let mut last = None;
-    for _ in 0..3 {
-        match run(
-            Command::new("curl")
-                .args(["-sSfL", "--retry", "3", "-o"])
-                .arg(&partial)
-                .arg(url),
-            &format!("download {url}"),
-            None,
-        ) {
-            Ok(()) => {
-                std::fs::rename(&partial, to)?;
-                return Ok(());
+    let mut errors = Vec::new();
+    for url in urls {
+        for backoff_secs in [0u64, 10, 30] {
+            std::thread::sleep(std::time::Duration::from_secs(backoff_secs));
+            match run(
+                Command::new("curl")
+                    .args(["-sSfL", "--retry", "3", "--retry-delay", "5", "-o"])
+                    .arg(&partial)
+                    .arg(url),
+                &format!("download {url}"),
+                None,
+            ) {
+                Ok(()) => {
+                    std::fs::rename(&partial, to)?;
+                    return Ok(());
+                }
+                Err(e) => errors.push(e.to_string()),
             }
-            Err(e) => last = Some(e),
         }
-        std::thread::sleep(std::time::Duration::from_secs(2));
     }
-    Err(last.expect("at least one attempt"))
+    let _ = std::fs::remove_file(&partial);
+    Err(io::Error::other(errors.join("\n")))
 }
 
-/// The `aeron-all` jar (Java driver, client, archive, cluster and samples).
+/// Maven repositories serving `aeron-all`: Maven Central first, then its Google mirror.
+const MAVEN_REPOSITORIES: &[&str] = &[
+    "https://repo1.maven.org/maven2",
+    "https://maven-central.storage-download.googleapis.com/maven2",
+];
+
+/// The `aeron-all` jar (Java driver, client, archive, cluster and samples). Set
+/// `AERON_ALL_JAR` to use a jar that is already on disk.
 pub fn java_jar() -> io::Result<PathBuf> {
+    if let Some(path) = std::env::var_os("AERON_ALL_JAR") {
+        return Ok(PathBuf::from(path));
+    }
     let version = reference_version();
     let jar = upstream_dir().join(format!("aeron-all-{version}.jar"));
     if !jar.is_file() {
-        download(
-            &format!(
-                "https://repo1.maven.org/maven2/io/aeron/aeron-all/{version}/aeron-all-{version}.jar"
-            ),
-            &jar,
-        )?;
+        let urls: Vec<String> = MAVEN_REPOSITORIES
+            .iter()
+            .map(|repo| format!("{repo}/io/aeron/aeron-all/{version}/aeron-all-{version}.jar"))
+            .collect();
+        download(&urls, &jar)?;
     }
     Ok(jar)
 }
@@ -104,7 +118,9 @@ pub fn source_dir() -> io::Result<PathBuf> {
     let tarball = src.join(format!("aeron-{version}.tar.gz"));
     if !tarball.is_file() {
         download(
-            &format!("https://github.com/aeron-io/aeron/archive/refs/tags/{version}.tar.gz"),
+            &[format!(
+                "https://github.com/aeron-io/aeron/archive/refs/tags/{version}.tar.gz"
+            )],
             &tarball,
         )?;
     }

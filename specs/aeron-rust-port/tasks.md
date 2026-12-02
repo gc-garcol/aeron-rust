@@ -6,6 +6,17 @@ This plan implements the Aeron port in Rust as a multi-crate Cargo workspace, in
 
 All code is Rust (toolchain 1.100.1 stable). Property tests carry the tag comment `// Feature: aeron-rust-port, Property {number}: {property_text}`.
 
+## Definition of Done (applies to every task)
+
+A task (or sub-task) is done only when all of the following hold on the exact tree being committed:
+
+1. `scripts/gate.sh` passes: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --workspace` and `cargo test --workspace` all exit 0 (the same steps as the CI `check` job).
+2. The task's own tests exist and pass (new tests for new behaviour; for a bug fix, a test that failed before the fix).
+3. Tasks touching `interop/` or a phase's interop scenarios also pass `cargo test -p aeron-interop -- --ignored --test-threads=1` locally.
+4. No debug output, `todo!()`, `#[ignore]` without a stated reason, or commented-out code is left behind.
+
+If any step fails, fix the cause and rerun the whole gate until it passes; do not tick the task, do not commit it and do not start the next task in the meantime. Only then tick the checkbox and commit the code, tests and tick together (one commit per task, see `AGENTS.md`). A CI failure found after the commit is fixed in a follow-up commit before the next task starts.
+
 ## Tasks
 
 ### Phase 1: Transport

@@ -23,7 +23,9 @@ Current specs:
 
 1. Read the task in `tasks.md`, then the `Req` items and `Property` items it cites in `requirements.md` / `design.md`.
 2. Do one task (or one sub-task) at a time. Do not start work belonging to a later task.
-3. When done and verified (build + tests pass), tick it in `tasks.md`.
+3. Run `scripts/gate.sh` (fmt, clippy `-D warnings`, build, tests — the CI `check` job). A task is done only
+   when the gate passes and the task's own tests pass; see "Definition of Done" in `tasks.md`.
+   If anything fails, fix it and rerun the full gate until it is green. Only then tick it in `tasks.md`.
 4. **Commit immediately**, one commit per task, before starting anything else:
    - Include the code, the tests and the `tasks.md` tick in the same commit; nothing unrelated.
    - Message: `<feature> <task-id>: <task title>` — e.g. `aeron-rust-port 2.1: Implement AtomicBuffer` —
@@ -48,4 +50,5 @@ Current specs:
 - Every `unsafe` block has a `// SAFETY:` comment (enforced by clippy `undocumented_unsafe_blocks`).
 - Property tests use `proptest`, ≥ 100 cases, tagged
   `// Feature: aeron-rust-port, Property {N}: {property_text}`.
-- CI gate: `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`.
+- CI gate (`scripts/gate.sh`): `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo build --workspace`, `cargo test --workspace`. Interop tasks also run the ignored interop suite.
