@@ -106,6 +106,7 @@ dependencies = [
  "aeron-archive",
  "aeron-archive-client",
  "aeron-client",
+ "aeron-cluster-client",
  "aeron-driver",
  "aeron-protocol",
  "proptest",
