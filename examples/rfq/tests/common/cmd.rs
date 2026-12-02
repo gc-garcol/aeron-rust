@@ -100,3 +100,59 @@ pub fn created(e: &mut rfq_example::domain::RfqEngine, user: i32) -> i32 {
         other => panic!("{other:?}"),
     }
 }
+
+pub fn counter(rfq_id: i32, user: i32, price: i64) -> Command {
+    Command::CounterRfq(CounterRfqCommand {
+        correlation: corr(&format!("counter-{rfq_id}-{user}")),
+        rfq_id,
+        counter_user_id: user,
+        price,
+    })
+}
+
+pub fn accept(rfq_id: i32, user: i32) -> Command {
+    Command::AcceptRfq(AcceptRfqCommand {
+        correlation: corr(&format!("accept-{rfq_id}-{user}")),
+        rfq_id,
+        accept_user_id: user,
+    })
+}
+
+pub fn reject(rfq_id: i32, user: i32) -> Command {
+    Command::RejectRfq(RejectRfqCommand {
+        correlation: corr(&format!("reject-{rfq_id}-{user}")),
+        rfq_id,
+        responder_user_id: user,
+        price: 777,
+    })
+}
+
+/// Result name and rfq id of any confirm message.
+pub fn confirm(m: &Message) -> (i32, &'static str) {
+    match m {
+        Message::CreateRfqConfirmEvent(c) => (c.rfq_id, c.result.name()),
+        Message::QuoteRfqConfirmEvent(c) => (c.rfq_id, c.result.name()),
+        Message::CounterRfqConfirmEvent(c) => (c.rfq_id, c.result.name()),
+        Message::AcceptRfqConfirmEvent(c) => (c.rfq_id, c.result.name()),
+        Message::RejectRfqConfirmEvent(c) => (c.rfq_id, c.result.name()),
+        Message::CancelRfqConfirmEvent(c) => (c.rfq_id, c.result.name()),
+        other => panic!("not a confirm: {other:?}"),
+    }
+}
+
+/// Runs `c` and returns the confirm's result name; asserts failures change nothing and carry
+/// rfq id -1.
+pub fn run(e: &mut rfq_example::domain::RfqEngine, c: Command) -> &'static str {
+    let before = e.clone();
+    let fx = e.handle(c, NOW);
+    let Some(Effect::Reply(m)) = fx.first() else {
+        panic!("{fx:?}")
+    };
+    let (id, result) = confirm(m);
+    if result != "SUCCESS" {
+        assert_eq!(fx.len(), 1, "{fx:?}");
+        assert_eq!(id, rfq_example::domain::FAILED_RFQ_ID);
+        assert_eq!(*e, before, "state changed on {result}");
+    }
+    result
+}

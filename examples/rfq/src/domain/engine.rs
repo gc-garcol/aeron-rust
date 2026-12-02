@@ -4,11 +4,14 @@ use std::collections::BTreeMap;
 
 use super::{is_valid_user, Instrument, Instruments, Rfq, RfqState};
 use crate::protocol::{
-    AddInstrument, AddInstrumentResult, BooleanType, CancelRfqCommand, CancelRfqConfirmEvent,
-    CancelRfqResult, CreateRfqCommand, CreateRfqConfirmEvent, CreateRfqResult, InstrumentEntry,
-    InstrumentsList, ListInstrumentsCommand, Message, QuoteRfqCommand, QuoteRfqConfirmEvent,
-    QuoteRfqResult, RequestResult, RfqCanceledEvent, RfqCreatedEvent, RfqQuotedEvent,
-    SetInstrumentEnabledFlag, SetInstrumentEnabledFlagResult,
+    AcceptRfqCommand, AcceptRfqConfirmEvent, AcceptRfqResult, AddInstrument, AddInstrumentResult,
+    BooleanType, CancelRfqCommand, CancelRfqConfirmEvent, CancelRfqResult, CounterRfqCommand,
+    CounterRfqConfirmEvent, CounterRfqResult, CreateRfqCommand, CreateRfqConfirmEvent,
+    CreateRfqResult, InstrumentEntry, InstrumentsList, ListInstrumentsCommand, Message,
+    QuoteRfqCommand, QuoteRfqConfirmEvent, QuoteRfqResult, RejectRfqCommand, RejectRfqConfirmEvent,
+    RejectRfqResult, RequestResult, RfqAcceptedEvent, RfqCanceledEvent, RfqCounteredEvent,
+    RfqCreatedEvent, RfqQuotedEvent, RfqRejectedEvent, SetInstrumentEnabledFlag,
+    SetInstrumentEnabledFlagResult,
 };
 
 /// rfq id sent in a confirm when the command failed.
@@ -46,6 +49,19 @@ pub enum Command {
     CreateRfq(CreateRfqCommand),
     QuoteRfq(QuoteRfqCommand),
     CancelRfq(CancelRfqCommand),
+    CounterRfq(CounterRfqCommand),
+    AcceptRfq(AcceptRfqCommand),
+    RejectRfq(RejectRfqCommand),
+}
+
+/// Why a counter, accept or reject was refused (shared validation of Req 8.1, 9.1, 10.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NegotiationFailure {
+    UnknownUser,
+    UnknownRfq,
+    InvalidTransition,
+    NotInvolved,
+    OwnPrice,
 }
 
 impl Command {
@@ -58,6 +74,9 @@ impl Command {
             Message::CreateRfqCommand(c) => Command::CreateRfq(c),
             Message::QuoteRfqCommand(c) => Command::QuoteRfq(c),
             Message::CancelRfqCommand(c) => Command::CancelRfq(c),
+            Message::CounterRfqCommand(c) => Command::CounterRfq(c),
+            Message::AcceptRfqCommand(c) => Command::AcceptRfq(c),
+            Message::RejectRfqCommand(c) => Command::RejectRfq(c),
             _ => return None,
         })
     }
@@ -103,7 +122,179 @@ impl RfqEngine {
             Command::CreateRfq(c) => self.create_rfq(c, now_ms),
             Command::QuoteRfq(c) => self.quote_rfq(c),
             Command::CancelRfq(c) => self.cancel_rfq(c),
+            Command::CounterRfq(c) => self.counter_rfq(c),
+            Command::AcceptRfq(c) => self.accept_rfq(c),
+            Command::RejectRfq(c) => self.reject_rfq(c),
         }
+    }
+
+    /// Validation shared by counter, accept and reject: user valid → RFQ known → transition
+    /// allowed → user involved → user is not the price setter (D3, D5).
+    fn negotiation_check(
+        &self,
+        rfq_id: i32,
+        user: i32,
+        to: RfqState,
+    ) -> Result<(), NegotiationFailure> {
+        if !is_valid_user(user) {
+            return Err(NegotiationFailure::UnknownUser);
+        }
+        let rfq = self
+            .rfqs
+            .get(&rfq_id)
+            .ok_or(NegotiationFailure::UnknownRfq)?;
+        if !rfq.state.can_transition(to) {
+            return Err(NegotiationFailure::InvalidTransition);
+        }
+        if !rfq.is_involved(user) {
+            return Err(NegotiationFailure::NotInvolved);
+        }
+        if rfq.price_setter() == user {
+            return Err(NegotiationFailure::OwnPrice);
+        }
+        Ok(())
+    }
+
+    /// Req 8: the counterparty of the current price proposes a new one.
+    fn counter_rfq(&mut self, c: CounterRfqCommand) -> Vec<Effect> {
+        let user = c.counter_user_id;
+        if let Err(f) = self.negotiation_check(c.rfq_id, user, RfqState::Countered) {
+            let result = match f {
+                NegotiationFailure::UnknownUser => CounterRfqResult::UnknownUser,
+                NegotiationFailure::UnknownRfq => CounterRfqResult::UnknownRfq,
+                NegotiationFailure::InvalidTransition => CounterRfqResult::InvalidTransition,
+                NegotiationFailure::NotInvolved => {
+                    CounterRfqResult::CannotCounterRfqNotInvolvedWith
+                }
+                NegotiationFailure::OwnPrice => CounterRfqResult::CannotCounterOwnPrice,
+            };
+            return vec![Effect::Reply(
+                CounterRfqConfirmEvent {
+                    correlation: c.correlation,
+                    rfq_id: FAILED_RFQ_ID,
+                    result,
+                }
+                .into(),
+            )];
+        }
+        let rfq = self.rfqs.get_mut(&c.rfq_id).expect("checked");
+        rfq.transition(RfqState::Countered);
+        rfq.price = c.price;
+        rfq.last_counter_user = user;
+        vec![
+            Effect::Reply(
+                CounterRfqConfirmEvent {
+                    correlation: c.correlation,
+                    rfq_id: rfq.id,
+                    result: CounterRfqResult::Success,
+                }
+                .into(),
+            ),
+            Effect::Broadcast(
+                RfqCounteredEvent {
+                    rfq_id: rfq.id,
+                    price: rfq.price,
+                }
+                .into(),
+            ),
+        ]
+    }
+
+    /// Req 9: the counterparty of the current price accepts it.
+    fn accept_rfq(&mut self, c: AcceptRfqCommand) -> Vec<Effect> {
+        let user = c.accept_user_id;
+        if let Err(f) = self.negotiation_check(c.rfq_id, user, RfqState::Accepted) {
+            let result = match f {
+                NegotiationFailure::UnknownUser => AcceptRfqResult::UnknownUser,
+                NegotiationFailure::UnknownRfq => AcceptRfqResult::UnknownRfq,
+                NegotiationFailure::InvalidTransition => AcceptRfqResult::InvalidTransition,
+                NegotiationFailure::NotInvolved => AcceptRfqResult::CannotAcceptRfqNotInvolvedWith,
+                NegotiationFailure::OwnPrice => AcceptRfqResult::CannotAcceptOwnPrice,
+            };
+            return vec![Effect::Reply(
+                AcceptRfqConfirmEvent {
+                    correlation: c.correlation,
+                    rfq_id: FAILED_RFQ_ID,
+                    result,
+                }
+                .into(),
+            )];
+        }
+        let rfq = self.rfqs.get_mut(&c.rfq_id).expect("checked");
+        rfq.transition(RfqState::Accepted);
+        rfq.closed_by = user;
+        vec![
+            Effect::Reply(
+                AcceptRfqConfirmEvent {
+                    correlation: c.correlation,
+                    rfq_id: rfq.id,
+                    result: AcceptRfqResult::Success,
+                }
+                .into(),
+            ),
+            Effect::Broadcast(
+                RfqAcceptedEvent {
+                    rfq_id: rfq.id,
+                    accepted_by_user_id: user,
+                    requester_user_id: rfq.requester,
+                    responder_user_id: rfq.responder,
+                    price: rfq.price,
+                }
+                .into(),
+            ),
+            Effect::CancelTimer {
+                correlation_id: expiry_timer_id(rfq.id),
+            },
+        ]
+    }
+
+    /// Req 10: the counterparty of the current price rejects it; `price` is ignored.
+    fn reject_rfq(&mut self, c: RejectRfqCommand) -> Vec<Effect> {
+        let user = c.responder_user_id;
+        if let Err(f) = self.negotiation_check(c.rfq_id, user, RfqState::Rejected) {
+            let result = match f {
+                NegotiationFailure::UnknownUser => RejectRfqResult::UnknownUser,
+                NegotiationFailure::UnknownRfq => RejectRfqResult::UnknownRfq,
+                NegotiationFailure::InvalidTransition => RejectRfqResult::InvalidTransition,
+                NegotiationFailure::NotInvolved => RejectRfqResult::CannotRejectRfqNotInvolvedWith,
+                NegotiationFailure::OwnPrice => RejectRfqResult::CannotRejectOwnPrice,
+            };
+            return vec![Effect::Reply(
+                RejectRfqConfirmEvent {
+                    correlation: c.correlation,
+                    rfq_id: FAILED_RFQ_ID,
+                    result,
+                }
+                .into(),
+            )];
+        }
+        let rfq = self.rfqs.get_mut(&c.rfq_id).expect("checked");
+        rfq.transition(RfqState::Rejected);
+        rfq.closed_by = user;
+        vec![
+            Effect::Reply(
+                RejectRfqConfirmEvent {
+                    correlation: c.correlation,
+                    rfq_id: rfq.id,
+                    result: RejectRfqResult::Success,
+                }
+                .into(),
+            ),
+            Effect::Broadcast(
+                RfqRejectedEvent {
+                    correlation: rfq.correlation.clone(),
+                    rfq_id: rfq.id,
+                    rejected_by_user_id: user,
+                    requester_user_id: rfq.requester,
+                    responder_user_id: rfq.responder,
+                    price: rfq.price,
+                }
+                .into(),
+            ),
+            Effect::CancelTimer {
+                correlation_id: expiry_timer_id(rfq.id),
+            },
+        ]
     }
 
     /// Req 6: validate in order, then create, confirm, broadcast and schedule expiry.

@@ -82,7 +82,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
       every earlier check; first RFQ id 1; failed create consumes no id; `RfqQuotedEvent` real user ids (D6); cancel
       unknown user (D7); cancel from QUOTED/COUNTERED allowed (D8)
     - _Requirements: 4.2, 6.1, 6.2, 6.3, 6.4, 6.5, 7.1, 7.2, 7.3, 11.1, 11.2, 11.3_
-  - [ ] 3.4 Implement counter, accept and reject
+  - [x] 3.4 Implement counter, accept and reject
     - Validation orders of Req 8.1, 9.1, 10.1 with the price-setter rule; reject ignores `price`
     - Unit tests: one per result code of `CounterRfqResult`, `AcceptRfqResult`, `RejectRfqResult`; multi-round
       negotiation; regression tests for D3 (alternating counters), D4 (own-price reject refused), D5 (own counter
