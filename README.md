@@ -4,6 +4,17 @@ A Rust port of [Aeron](https://github.com/aeron-io/aeron) (Transport, Archive an
 upstream Aeron `1.53.0` at the wire-protocol and file-format level. Internal APIs follow Rust idioms; it is not a
 line-by-line translation.
 
+> [!TIP]
+> **📘 Guides** — start here
+>
+> | Guide | What it covers |
+> |-------|----------------|
+> | 🚀 **[Getting Started](https://github.com/gc-garcol/aeron-rust/wiki/Getting-Started)** | Add the crates, run a media driver, publish and subscribe |
+> | 🗳️ **[Cluster Guide](https://github.com/gc-garcol/aeron-rust/wiki/Cluster-Guide)** | Write a replicated service, run `ClusterNode` members, connect with `AeronCluster` |
+> | 🏷️ **[Releases and Versioning](https://github.com/gc-garcol/aeron-rust/wiki/Releases-and-Versioning)** | Version policy, upgrading, cutting a release |
+>
+> Wiki sources live in [`docs/wiki`](docs/wiki).
+
 ## Status
 
 | Phase | Scope | Status |
@@ -47,9 +58,6 @@ aeron-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.1.0"
 cargo run -p aeron-cluster --example cluster_node -- 0     # three terminals: 0, 1, 2
 cargo run -p aeron-cluster-client --example cluster_client
 ```
-
-Guides: [Getting Started](https://github.com/gc-garcol/aeron-rust/wiki/Getting-Started),
-[Cluster Guide](https://github.com/gc-garcol/aeron-rust/wiki/Cluster-Guide) (sources in [`docs/wiki`](docs/wiki)).
 
 ## Versioning
 
