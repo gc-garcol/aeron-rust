@@ -322,7 +322,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - Exclusive publication with session id from low 32 bits of replay session id; bounded and live-following replay; bounding limit counter; start position validation; stop replay
     - _Requirements: 19.1, 19.2, 19.3, 19.4, 19.5_
 
-  - [ ]* 14.5 Write property test for replay round-trip
+  - [x]* 14.5 Write property test for replay round-trip
     - **Property 15: Replay round-trip**
     - **Validates: Requirements 19.6**
 
