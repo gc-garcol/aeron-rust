@@ -359,7 +359,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
   - [x] 18.2 Add Phase 2 interop job to CI
     - _Requirements: 28.4, 28.5_
 
-- [ ] 19. Checkpoint - Phase 2 gate: ensure all tests and Phase 2 interop suite pass
+- [x] 19. Checkpoint - Phase 2 gate: ensure all tests and Phase 2 interop suite pass
   - Ensure all tests pass, ask the user if questions arise.
 
 ### Phase 3: Cluster
