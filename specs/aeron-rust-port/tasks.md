@@ -448,6 +448,11 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
   - [ ] 26.2 Add Phase 3 interop job to CI
     - _Requirements: 28.4, 28.5_
 
+  - [ ] 26.3 Implement networked Rust cluster node
+    - `LogBackend` over Aeron and the local Archive (log publication and recording, follower log subscription, replay, archive replication and catch-up), on-disk Recording_Log and node state file, snapshot recordings, ingress/egress over Aeron, hosted Clustered_Services, and a node launcher for the Interop_Test_Suite
+    - Prerequisite for the Rust-cluster scenarios of 26.1 (Java client with Rust cluster, Rust 3-node leader stop, Rust node stop/restart/partition); added after 26.1/26.2 because tasks are not renumbered
+    - _Requirements: 22.2, 22.7, 23.1, 23.2, 23.6, 24.2, 24.4, 26.7, 28.3_
+
 - [ ] 27. Final checkpoint - Phase 3 gate: ensure all tests and all interop suites pass
   - Ensure all tests pass, ask the user if questions arise.
 
