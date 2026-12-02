@@ -406,7 +406,7 @@ The project is a Cargo workspace consisting of multiple crates. The upstream ver
 
 1. WHEN the Consensus_Module receives a SNAPSHOT command via the cluster control toggle counter, THE Consensus_Module SHALL write a snapshot of the Consensus_Module state (sessions, timers, pending messages) and request each Clustered_Service to write a Snapshot at the same log position.
 2. THE Consensus_Module SHALL store each Snapshot as a Recording in the local Archive and write the corresponding entry into the Recording_Log.
-3. THE Recording_Log SHALL use the entry layout (recording id, leadership term id, term base log position, log position, timestamp, service id, type, checksum) compatible with the Upstream_Implementation at Reference_Version.
+3. THE Recording_Log SHALL use the entry layout (recording id, leadership term id, term base log position, log position, timestamp, service id, type with invalid flag, and archive endpoint for standby snapshots; 64-byte aligned records) compatible with the Upstream_Implementation at Reference_Version.
 4. WHEN a Cluster_Member starts, THE Consensus_Module SHALL load the latest valid Snapshot from the Recording_Log and then replay the Cluster_Log from the Snapshot position to the end of the recorded log.
 5. FOR ALL Clustered_Service states at position p, restoring from the Snapshot at p and then replaying the log from p SHALL produce a state equal to the state obtained by replaying the entire log from the beginning to the same position (round-trip).
 6. FOR ALL valid Recording_Log entries e, writing e and then reading it back SHALL produce an entry equal to e (round-trip).

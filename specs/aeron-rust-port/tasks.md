@@ -365,8 +365,8 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
 ### Phase 3: Cluster
 
 - [ ] 20. Implement Cluster foundations in `aeron-cluster`
-  - [ ] 20.1 Implement `RecordingLog`
-    - Entry layout (recording id, leadership term id, term base log position, log position, timestamp, service id, type, checksum) compatible with upstream
+  - [x] 20.1 Implement `RecordingLog`
+    - Entry layout (recording id, leadership term id, term base log position, log position, timestamp, service id, type, archive endpoint) compatible with upstream
     - _Requirements: 24.3_
 
   - [ ]* 20.2 Write property test for Recording_Log round-trip
