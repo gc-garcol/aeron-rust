@@ -6,6 +6,20 @@ workspace shares one version and is released together under the tag `v<version>`
 
 ## [Unreleased]
 
+### Fixed
+
+- **Archive**: recordings left without a stop position by an unclean shutdown (crash, kill) are
+  now repaired when the Archive starts, as upstream does: the stop position is recovered from the
+  last segment file. Before, such a recording stayed "active" forever, so a restarted cluster
+  member failed with `log recording did not start` and `cannot replicate to active recording`.
+  A fragment torn by the crash is excluded and zeroed on disk (upstream refuses to start and
+  leaves this to `ArchiveTool verify`).
+
+### Added
+
+- `aeron_archive::segment::recover_stop_position`, `Catalog::refresh_catalog` and
+  `CatalogError::Recovery` (names the recording and segment file when recovery fails).
+
 ## [0.1.0] - 2026-12-02
 
 First release: all three phases of the port, interoperable with upstream Aeron `1.53.0`.
