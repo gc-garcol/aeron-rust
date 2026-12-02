@@ -353,6 +353,8 @@ pub struct ConsensusModuleCore<B: LogBackend> {
     /// Position of the snapshot the member recovered from, if any.
     recovered_snapshot_position: Option<i64>,
     sessions: SessionState,
+    /// Term whose sessions were sent a NewLeaderEvent by this member as leader.
+    leader_term_notified: Option<i64>,
 }
 
 impl<B: LogBackend + std::fmt::Debug> std::fmt::Debug for ConsensusModuleCore<B> {
@@ -768,6 +770,7 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
                 egress: Vec::new(),
                 timeout_ns: config.session_timeout_ns,
             },
+            leader_term_notified: None,
         }
         .with_recovered(recovered)
     }
@@ -1023,7 +1026,12 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
     /// Applies newly committed log messages to the cluster state, stopping at a SNAPSHOT
     /// action until the snapshot is taken (followers learn of it here).
     fn apply_committed(&mut self) -> usize {
-        if self.st.commit_position <= self.applied_position
+        self.apply_log_to(self.st.commit_position)
+    }
+
+    /// Applies log messages up to `limit` (see [`apply_committed`](Self::apply_committed)).
+    fn apply_log_to(&mut self, limit: i64) -> usize {
+        if limit <= self.applied_position
             || self
                 .pending_snapshot
                 .as_ref()
@@ -1031,9 +1039,7 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         {
             return 0;
         }
-        let messages = self
-            .backend
-            .read_log(self.applied_position, self.st.commit_position);
+        let messages = self.backend.read_log(self.applied_position, limit);
         let mut n = 0;
         for (end, bytes) in messages {
             self.state.apply(end, &bytes);
@@ -1227,10 +1233,16 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
                 }
                 None => 0,
             };
-            if self.is_active_leader() {
-                self.on_became_leader(now_ns);
-            }
             return work;
+        }
+        if self.is_active_leader() && self.leader_term_notified != Some(self.st.leadership_term_id)
+        {
+            // Elections complete in `do_work` or `on_message`; notify once per term. The new
+            // leader's log becomes the cluster's log, so its state covers all of it (upstream
+            // replays it in LEADER_REPLAY).
+            self.leader_term_notified = Some(self.st.leadership_term_id);
+            self.apply_log_to(self.backend.append_position());
+            self.on_became_leader(now_ns);
         }
         let mut work = self.backend.poll_follower_log();
         match self.st.role {
