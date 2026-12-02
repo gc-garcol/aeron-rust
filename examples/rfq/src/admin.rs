@@ -397,3 +397,39 @@ impl Default for CorrelationIds {
         Self::new()
     }
 }
+
+/// Command-line options of `rfq_admin`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminArgs {
+    pub user_id: i32,
+    pub ingress_endpoints: String,
+}
+
+/// Usage of the `rfq_admin` binary.
+pub const ADMIN_USAGE: &str = "usage: rfq_admin [--user <id>] [--endpoints <id=host:port,...>]
+  the user id defaults to the USER_ID environment variable; valid users are 500, 501 and 502";
+
+/// Parses `rfq_admin` arguments (without the program name); `env_user` is `USER_ID` (Req 17.3).
+pub fn parse_args(args: &[String], env_user: Option<&str>) -> Result<AdminArgs, String> {
+    let mut user: Option<String> = None;
+    let mut endpoints = crate::local_cluster::INGRESS_ENDPOINTS.to_string();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--user" => user = Some(it.next().ok_or("--user needs a value")?.clone()),
+            "--endpoints" => endpoints = it.next().ok_or("--endpoints needs a value")?.clone(),
+            other => return Err(format!("unknown argument '{other}'")),
+        }
+    }
+    let user = user
+        .or_else(|| env_user.map(str::to_string))
+        .ok_or("no user id: pass --user <id> or set USER_ID")?;
+    let user_id = user
+        .trim()
+        .parse()
+        .map_err(|_| format!("user id must be a number, got '{user}'"))?;
+    Ok(AdminArgs {
+        user_id,
+        ingress_endpoints: endpoints,
+    })
+}

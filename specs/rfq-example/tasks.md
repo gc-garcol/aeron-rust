@@ -139,7 +139,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
       missing/non-numeric args, cusip > 9 chars, bad side), `describe` for every message type and failure result
     - **Property 19: Admin parsing**
     - _Requirements: 17.2, 17.3, 17.4, 17.5, 17.6_
-  - [ ] 7.2 Implement the `rfq_admin` binary
+  - [x] 7.2 Implement the `rfq_admin` binary
     - Args `--user`, `USER_ID`, `--endpoints`; embedded media driver; stdin reader thread + main loop polling egress,
       printing `describe` and leader changes; offer retry while back-pressured; module doc with run commands
     - Test: argument/user-id resolution helper unit tests

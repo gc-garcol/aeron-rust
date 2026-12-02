@@ -5,9 +5,11 @@
 //! - [`service`]: the clustered service that drives the engine from the cluster log.
 //! - [`snapshot`]: snapshot encoding of the engine state.
 //! - [`admin`]: command parsing and egress formatting for the admin REPL.
+//! - [`local_cluster`]: addresses of the local example cluster.
 
 pub mod admin;
 pub mod domain;
+pub mod local_cluster;
 pub mod protocol;
 pub mod service;
 pub mod snapshot;
