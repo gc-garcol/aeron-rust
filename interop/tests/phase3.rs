@@ -1,11 +1,11 @@
-//! Phase 3 interop scenarios against upstream Aeron 1.53.0 (Req 22.7, 26.7, 28.3), for the
-//! combinations that exist so far: the Rust Cluster_Client against a 3-member Java cluster.
-//! - 10,000 echo request/response pairs with matching content;
-//! - stopping the leader elects a new leader within 3 election timeouts and ingress continues;
-//! - a stopped member restarts from its persisted state and the cluster keeps working.
-//!
-//! Java-client-with-Rust-cluster and Rust-member scenarios need the networked Rust cluster
-//! node (task 26.3).
+//! Phase 3 interop scenarios against upstream Aeron 1.53.0 (Req 22.7, 26.7, 28.3):
+//! - 10,000 echo request/response pairs: Rust client with a Java cluster, and Java client
+//!   with a Rust cluster;
+//! - stopping the leader of a 3-member cluster (Java and Rust) elects a new leader within
+//!   3 election timeouts and ingress continues;
+//! - a stopped member restarts from its persisted state and takes part again;
+//! - a partitioned Rust member (its agent frozen: it neither sends nor receives) loses
+//!   leadership and rejoins as a follower once the partition heals.
 //!
 //! Run with `cargo test -p aeron-interop --test phase3 -- --ignored --test-threads=1`.
 //! Process logs are written to `target/interop-logs/<scenario>/`.
@@ -14,13 +14,19 @@ use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use std::sync::Arc;
+
 use aeron_client::{Aeron, Context};
+use aeron_cluster::election::{ElectionConfig, Role};
+use aeron_cluster::node::{ClusterNode, ClusterNodeConfig};
+use aeron_cluster::{ClientSession, Cluster, ClusteredService};
 use aeron_cluster_client::{AeronCluster, AeronClusterContext, EgressListener};
 use aeron_driver::config::prop;
 use aeron_driver::{DriverConfig, MediaDriver, Properties};
 use aeron_interop::payload;
 use aeron_interop::process::scratch_dir;
 use aeron_interop::{JavaMain, UpstreamProcess};
+use aeron_sbe::cluster::CloseReason;
 
 const MEMBERS: usize = 3;
 const ECHOES: i64 = 10_000;
@@ -141,13 +147,17 @@ fn rust_client(dir: &Path) -> Aeron {
     Aeron::connect(ctx).unwrap()
 }
 
-/// Connects, retrying while the Java cluster starts and elects its first leader.
+/// Connects, retrying while the cluster starts and elects its first leader.
 fn connect<'a>(aeron: &'a Aeron, cluster: &JavaCluster) -> AeronCluster<'a> {
+    connect_to(aeron, &cluster.ingress_endpoints)
+}
+
+fn connect_to<'a>(aeron: &'a Aeron, ingress_endpoints: &str) -> AeronCluster<'a> {
     let deadline = Instant::now() + CONNECT_DEADLINE;
     loop {
         let ctx = AeronClusterContext {
             ingress_channel: "aeron:udp?term-length=64k".into(),
-            ingress_endpoints: Some(cluster.ingress_endpoints.clone()),
+            ingress_endpoints: Some(ingress_endpoints.to_string()),
             egress_channel: "aeron:udp?endpoint=localhost:0".into(),
             message_timeout: Duration::from_secs(10),
             keep_alive_interval: Duration::from_millis(500),
@@ -159,7 +169,7 @@ fn connect<'a>(aeron: &'a Aeron, cluster: &JavaCluster) -> AeronCluster<'a> {
                 eprintln!("connect retry: {e}");
                 std::thread::sleep(Duration::from_millis(500));
             }
-            Err(e) => panic!("could not connect to the Java cluster: {e}"),
+            Err(e) => panic!("could not connect to the cluster: {e}"),
         }
     }
 }
@@ -311,5 +321,295 @@ fn java_cluster_leader_stop_and_member_restart() {
     assert_ne!(third, second);
     echo_until_answered(&mut client, &mut echoes, 2_000);
     echo_range(&mut client, &mut echoes, 2_001, 2_100);
+    client.close();
+}
+
+// --- Rust cluster ----------------------------------------------------------------------------
+
+/// Election and leader heartbeat timeout of the Rust members.
+const RUST_ELECTION_TIMEOUT: Duration = Duration::from_secs(1);
+
+struct Echo;
+
+impl ClusteredService for Echo {
+    fn on_start(&mut self, _c: &mut dyn Cluster, _s: Option<&[u8]>) {}
+    fn on_session_open(&mut self, _c: &mut dyn Cluster, _s: &ClientSession, _t: i64) {}
+    fn on_session_close(
+        &mut self,
+        _c: &mut dyn Cluster,
+        _s: &ClientSession,
+        _t: i64,
+        _r: CloseReason,
+    ) {
+    }
+    fn on_session_message(
+        &mut self,
+        cluster: &mut dyn Cluster,
+        session: Option<&ClientSession>,
+        _t: i64,
+        payload: &[u8],
+    ) {
+        if let Some(s) = session {
+            cluster.offer(s.id, payload);
+        }
+    }
+    fn on_timer_event(&mut self, _c: &mut dyn Cluster, _id: i64, _t: i64) {}
+    fn on_take_snapshot(&mut self, _c: &mut dyn Cluster) -> Vec<u8> {
+        Vec::new()
+    }
+    fn on_role_change(&mut self, _role: Role) {}
+    fn on_terminate(&mut self, _c: &mut dyn Cluster) {}
+}
+
+/// A 3-member Rust cluster (`ClusterNode`s in this process, each with its own driver and
+/// archive) with echo services.
+struct RustCluster {
+    spec: String,
+    ingress_endpoints: String,
+    dirs: Vec<PathBuf>,
+    nodes: Vec<Option<ClusterNode>>,
+}
+
+impl RustCluster {
+    fn start(scenario: &str) -> Self {
+        let mut specs = Vec::new();
+        let mut ingress = Vec::new();
+        for id in 0..MEMBERS {
+            let p: Vec<u16> = (0..5).map(|_| free_port()).collect();
+            specs.push(format!(
+                "{id},localhost:{},localhost:{},localhost:{},localhost:{},localhost:{}",
+                p[0], p[1], p[2], p[3], p[4]
+            ));
+            ingress.push(format!("{id}=localhost:{}", p[0]));
+        }
+        let mut cluster = Self {
+            spec: specs.join("|"),
+            ingress_endpoints: ingress.join(","),
+            dirs: (0..MEMBERS)
+                .map(|i| scratch_dir(scenario, &format!("rust-member-{i}")))
+                .collect(),
+            nodes: (0..MEMBERS).map(|_| None).collect(),
+        };
+        for id in 0..MEMBERS {
+            cluster.launch(id, true);
+        }
+        cluster
+    }
+
+    fn launch(&mut self, id: usize, fresh: bool) {
+        let mut config = ClusterNodeConfig::new(
+            id as i32,
+            &self.spec,
+            &self.dirs[id],
+            Arc::new(|_, _| Box::new(Echo) as Box<dyn ClusteredService>),
+        );
+        config.fresh = fresh;
+        let timeout = RUST_ELECTION_TIMEOUT.as_nanos() as i64;
+        config.election = ElectionConfig {
+            election_timeout_ns: timeout,
+            leader_heartbeat_timeout_ns: timeout,
+            leader_heartbeat_interval_ns: 100_000_000,
+            startup_canvass_timeout_ns: 2 * timeout,
+            ..ElectionConfig::default()
+        };
+        let node = ClusterNode::launch(config);
+        let errors = node.status().errors;
+        assert!(
+            !errors.iter().any(|e| e.starts_with("node failed")),
+            "{errors:?}"
+        );
+        self.nodes[id] = Some(node);
+    }
+
+    fn node(&self, id: i32) -> &ClusterNode {
+        self.nodes[id as usize].as_ref().expect("member running")
+    }
+
+    /// The one leader with no election running, among running, unpaused members.
+    fn leader(&self, excluding: Option<i32>) -> Option<i32> {
+        let leaders: Vec<i32> = self
+            .nodes
+            .iter()
+            .flatten()
+            .filter(|n| Some(n.member_id()) != excluding)
+            .filter(|n| {
+                let s = n.status();
+                s.role == Some(Role::Leader) && s.election_state.is_none()
+            })
+            .map(ClusterNode::member_id)
+            .collect();
+        (leaders.len() == 1).then(|| leaders[0])
+    }
+
+    fn await_leader(&self, excluding: Option<i32>, timeout: Duration) -> i32 {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(l) = self.leader(excluding) {
+                return l;
+            }
+            assert!(Instant::now() < deadline, "no leader:\n{}", self.describe());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Waits until `id` follows `leader` with the leader's log.
+    fn await_follower(&self, id: i32, leader: i32, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let s = self.node(id).status();
+            let commit = self.node(leader).status().commit_position;
+            if s.role == Some(Role::Follower)
+                && s.election_state.is_none()
+                && s.leader_member_id == Some(leader)
+                && s.append_position >= commit
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "member {id} did not rejoin:\n{}",
+                self.describe()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn describe(&self) -> String {
+        self.nodes
+            .iter()
+            .flatten()
+            .map(|n| {
+                let s = n.status();
+                format!(
+                    "member {}: {:?} {:?} term={} commit={} append={} errors={:?}",
+                    n.member_id(),
+                    s.role,
+                    s.election_state,
+                    s.leadership_term_id,
+                    s.commit_position,
+                    s.append_position,
+                    s.errors.iter().take(10).collect::<Vec<_>>()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+#[test]
+#[ignore = "interop: needs Java and the upstream Aeron jar"]
+fn java_client_echoes_with_rust_cluster() {
+    let scenario = "phase3-java-client-rust-cluster";
+    let cluster = RustCluster::start(scenario);
+    cluster.await_leader(None, Duration::from_secs(30));
+    let mut client = UpstreamProcess::java(
+        scenario,
+        "java-client",
+        &JavaMain::helper("InteropClusterClient.java"),
+        &[],
+        &[
+            cluster.ingress_endpoints.clone(),
+            ECHOES.to_string(),
+            "240".into(),
+        ],
+    )
+    .expect("java client starts");
+    client.expect_success(Duration::from_secs(300));
+    assert!(
+        client.log().contains(&format!("OK {ECHOES} echoes")),
+        "{}",
+        client.log()
+    );
+}
+
+/// Sends `message` and waits for its echo, resending while a leader change loses ingress.
+fn echo_rust(
+    client: &mut AeronCluster<'_>,
+    echoes: &mut Echoes,
+    index: i64,
+    cluster: &RustCluster,
+) {
+    let message = payload::message(index, length(index));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut last = Instant::now() - Duration::from_secs(10);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "no echo for {index}:\n{}",
+            cluster.describe()
+        );
+        if last.elapsed() > Duration::from_millis(500) {
+            let _ = client.offer(&message);
+            last = Instant::now();
+        }
+        client.poll_egress(echoes);
+        if echoes.received.contains(&message) {
+            echoes.received.clear();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+#[ignore = "interop: part of the Phase 3 suite"]
+fn rust_cluster_leader_stop_restart_and_partition() {
+    let scenario = "phase3-rust-cluster-faults";
+    let mut cluster = RustCluster::start(scenario);
+    let leader = cluster.await_leader(None, Duration::from_secs(30));
+    let (_driver, dir) = rust_driver(scenario);
+    let aeron = rust_client(&dir);
+    let mut client = connect_to(&aeron, &cluster.ingress_endpoints);
+    let mut echoes = Echoes::default();
+    echo_range(&mut client, &mut echoes, 0, 1_000);
+
+    // Stop the leader: a new leader within 3 election timeouts, ingress continues (Req 22.7).
+    let stopped = Instant::now();
+    cluster.nodes[leader as usize] = None;
+    let second = cluster.await_leader(None, RUST_ELECTION_TIMEOUT * 10);
+    let failover = stopped.elapsed();
+    eprintln!("rust failover: member {second} leads after {failover:?}");
+    assert_ne!(second, leader);
+    assert!(
+        failover <= RUST_ELECTION_TIMEOUT * 3,
+        "failover took {failover:?}"
+    );
+    echo_rust(&mut client, &mut echoes, 10_000, &cluster);
+    echo_range(&mut client, &mut echoes, 10_001, 10_500);
+
+    // Restart the stopped member from its directories (Req 28.3).
+    cluster.launch(leader as usize, false);
+    cluster.await_follower(leader, second, Duration::from_secs(30));
+    echo_range(&mut client, &mut echoes, 10_500, 11_000);
+
+    // Partition the leader: the others elect a new leader; when the partition heals, the old
+    // leader steps down and follows the new one (Req 28.3).
+    let partitioned = Instant::now();
+    cluster.node(second).pause();
+    let third = cluster.await_leader(Some(second), RUST_ELECTION_TIMEOUT * 10);
+    eprintln!(
+        "rust partition: member {third} leads after {:?}",
+        partitioned.elapsed()
+    );
+    assert_ne!(third, second);
+    echo_rust(&mut client, &mut echoes, 20_000, &cluster);
+    echo_range(&mut client, &mut echoes, 20_001, 20_500);
+    cluster.node(second).resume();
+    cluster.await_follower(second, third, Duration::from_secs(30));
+    echo_range(&mut client, &mut echoes, 20_500, 21_000);
+    let commits: Vec<i64> = {
+        std::thread::sleep(Duration::from_millis(500));
+        cluster
+            .nodes
+            .iter()
+            .flatten()
+            .map(|n| n.status().commit_position)
+            .collect()
+    };
+    assert!(
+        commits.iter().all(|c| *c == commits[0]),
+        "commit positions differ: {commits:?}\n{}",
+        cluster.describe()
+    );
     client.close();
 }

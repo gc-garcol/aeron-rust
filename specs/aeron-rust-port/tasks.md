@@ -440,8 +440,8 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - Connect timeout, authentication rejection, leader switch handling
     - _Requirements: 26.1, 26.3, 26.6_
 
-- [ ] 26. Implement Phase 3 interop suite
-  - [ ] 26.1 Implement Phase 3 interop and fault tolerance scenarios
+- [x] 26. Implement Phase 3 interop suite
+  - [x] 26.1 Implement Phase 3 interop and fault tolerance scenarios
     - 3-node cluster leader stop with new leader within 3 election timeouts; 10,000 echo pairs for Rust client with Java cluster and Java client with Rust cluster; node stop/restart/partition tests
     - _Requirements: 22.7, 26.7, 28.3_
 

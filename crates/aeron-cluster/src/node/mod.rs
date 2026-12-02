@@ -30,7 +30,7 @@ use crate::consensus::{
     AeronConsensusAdapter, AeronConsensusTransport, CONSENSUS_STREAM_ID_DEFAULT,
 };
 use crate::consensus_module::{
-    ClusterEvent, ConsensusModuleConfig, ConsensusModuleCore, LogBackend,
+    ClusterEvent, ConsensusModuleConfig, ConsensusModuleCore, IngressError, LogBackend,
     SESSION_TIMEOUT_DEFAULT_NS,
 };
 use crate::election::{ElectionConfig, ElectionState, Role};
@@ -264,7 +264,10 @@ impl Egress<'_> {
             if sent {
                 work += 1;
             } else if Instant::now() < deadline {
+                // Keep egress in order: retry this and everything after it next cycle.
                 retry.push_back((channel, stream, bytes, deadline));
+                retry.append(&mut self.pending);
+                break;
             }
         }
         self.pending = retry;
@@ -413,6 +416,7 @@ fn run(
         };
         status.lock().expect("status lock").started = true;
         let mut events = Vec::new();
+        let mut pending_ingress: VecDeque<Vec<u8>> = VecDeque::new();
         let mut last_status = Instant::now();
 
         while !stop.load(Ordering::Acquire) {
@@ -433,8 +437,16 @@ fn run(
             for m in messages {
                 core.on_message(&mut transport, &m, now);
             }
-            for bytes in poll_bytes(&ingress, 50) {
-                let _ = core.on_ingress(&bytes, now);
+            // Ingress the log cannot take yet stays queued, in order, as upstream stops polling
+            // ingress while the log is back pressured.
+            if pending_ingress.is_empty() {
+                pending_ingress.extend(poll_bytes(&ingress, 50));
+            }
+            while let Some(bytes) = pending_ingress.front() {
+                if let Err(IngressError::BackPressured) = core.on_ingress(bytes, now) {
+                    break;
+                }
+                pending_ingress.pop_front();
                 work += 1;
             }
             work += core.do_work(&mut transport, now);

@@ -18,7 +18,8 @@ Phase 3 progress:
 - ✅ Clustered service container, snapshots and recovery (Property 21), session management
 - ✅ `AeronCluster` client; interop: Rust client ↔ Java cluster, CI job
 - ✅ Networked Rust cluster node (`ClusterNode`): archive-backed log, failover, restart, snapshots
-- ⏳ Interop: Java client ↔ Rust cluster, Rust-cluster fault scenarios (26.1)
+- ✅ Interop: 10,000 echoes Rust client ↔ Java cluster and Java client ↔ Rust cluster; leader stop,
+  restart and partition scenarios
 - ⏳ Phase 3 gate (27)
 
 Task-level detail: [`specs/aeron-rust-port/tasks.md`](specs/aeron-rust-port/tasks.md).

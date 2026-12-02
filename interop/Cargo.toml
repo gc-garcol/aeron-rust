@@ -14,7 +14,9 @@ aeron-driver.workspace = true
 aeron-client.workspace = true
 aeron-archive.workspace = true
 aeron-archive-client.workspace = true
+aeron-cluster.workspace = true
 aeron-cluster-client.workspace = true
+aeron-sbe.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
