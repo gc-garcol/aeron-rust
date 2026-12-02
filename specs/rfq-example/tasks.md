@@ -129,7 +129,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
     - **Property 13: Determinism** (leader vs follower instances, two leaders, same log)
     - _Requirements: 14.1, 14.2, 14.3, 18.1_
 
-- [ ] 6. Checkpoint - Ensure all tests pass
+- [x] 6. Checkpoint - Ensure all tests pass
   - Run the full gate; the service is complete and verified without a network.
 
 - [ ] 7. Implement the binaries
