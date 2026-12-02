@@ -39,7 +39,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
   - _Requirements: 1.1, 1.2, 1.3, 1.5, 1.6, 1.7_
 
 - [ ] 2. Implement the RFQ protocol codec
-  - [ ] 2.1 Implement header, errors, fixed strings and enums
+  - [x] 2.1 Implement header, errors, fixed strings and enums
     - `MessageHeader`, `CodecError`, `FixedStr<N>` (`Cusip`, `Correlation`), all 9 enums with upstream values and
       strict `TryFrom<i32>`; little-endian read/write helpers with bounds checks
     - Unit tests: header encode/decode, every enum value both ways, unknown enum value, NUL padding and NUL-terminated
