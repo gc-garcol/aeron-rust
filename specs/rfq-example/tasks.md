@@ -132,7 +132,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
 - [x] 6. Checkpoint - Ensure all tests pass
   - Run the full gate; the service is complete and verified without a network.
 
-- [ ] 7. Implement the binaries
+- [x] 7. Implement the binaries
   - [x] 7.1 Implement the admin command parser and formatter
     - `admin::{parse_line, describe, CorrelationIds, USAGE}` per the design
     - Unit tests: every command incl. defaults (`enabled`, expire 30 s), each malformed form (unknown command,
@@ -144,7 +144,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
       printing `describe` and leader changes; offer retry while back-pressured; module doc with run commands
     - Test: argument/user-id resolution helper unit tests
     - _Requirements: 1.8, 17.1, 17.3, 17.5, 17.7_
-  - [ ] 7.3 Implement the `rfq_node` binary
+  - [x] 7.3 Implement the `rfq_node` binary
     - Member id argument validation, `CLUSTER_MEMBERS` on non-colliding ports, base dir `target/rfq-example`,
       `fresh = false`, periodic status, `snapshot` stdin command; module doc with run commands
     - Test: member-spec and argument helpers unit tests (ports distinct from `cluster_node`'s, bad ids rejected)
