@@ -1109,6 +1109,13 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
     pub fn members(&self) -> &[ClusterMember] {
         &self.members
     }
+    /// Sets a member's ingress endpoint (as given in the cluster members configuration);
+    /// clients learn it from REDIRECT and NewLeaderEvent.
+    pub fn set_member_ingress_endpoint(&mut self, member_id: i32, endpoint: &str) {
+        if let Some(m) = self.members.iter_mut().find(|m| m.id == member_id) {
+            m.ingress_endpoint = endpoint.to_string();
+        }
+    }
     pub fn backend(&self) -> &B {
         &self.backend
     }

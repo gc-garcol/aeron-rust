@@ -432,7 +432,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - _Requirements: 26.5, 26.6_
 
 - [ ] 25. Implement `AeronCluster` client in `aeron-cluster-client`
-  - [ ] 25.1 Implement `AeronCluster`
+  - [x] 25.1 Implement `AeronCluster`
     - SessionConnectRequest to Ingress endpoints, wait for SessionEvent OK within message timeout; `offer`/`try_claim` with SessionMessageHeader; leader switch on NewLeaderEvent; periodic SessionKeepAlive; authentication error with cluster message
     - _Requirements: 26.1, 26.2, 26.3, 26.4, 26.6_
 

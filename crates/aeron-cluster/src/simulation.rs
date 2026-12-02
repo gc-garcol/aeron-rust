@@ -802,6 +802,18 @@ impl Simulation {
             .ok()
     }
 
+    /// Sets the members' ingress endpoints (index = member id), e.g. to serve real clients.
+    pub fn set_ingress_endpoints(&mut self, endpoints: &[&str]) {
+        for (id, endpoint) in endpoints.iter().enumerate() {
+            if let Some(m) = self.members.get_mut(id) {
+                m.ingress_endpoint = endpoint.to_string();
+            }
+            for node in self.nodes.iter_mut().flatten() {
+                node.set_member_ingress_endpoint(id as i32, endpoint);
+            }
+        }
+    }
+
     /// Sets `member`'s cluster control toggle (e.g. SNAPSHOT, as `ClusterTool snapshot`).
     pub fn set_control_toggle(&mut self, member: i32, state: ToggleState) {
         self.world

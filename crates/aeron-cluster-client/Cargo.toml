@@ -13,6 +13,9 @@ aeron-sbe.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+aeron-archive.workspace = true
+aeron-cluster.workspace = true
+aeron-driver.workspace = true
 proptest.workspace = true
 
 [lints]
