@@ -71,7 +71,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
     - Unit tests: user set; instrument add/replace/enable/unknown; exhaustive 7x7 `can_transition` table; terminal
       states absorbing; `transition` refuses illegal moves and leaves the RFQ unchanged
     - _Requirements: 4.1, 5.1, 5.2, 5.3, 13.1, 13.3_
-  - [ ] 3.2 Implement `Effect`, `Command` and the instrument handlers
+  - [x] 3.2 Implement `Effect`, `Command` and the instrument handlers
     - `Command::from_message` (None for non-commands incl. `InstrumentRecord`, `DisconnectRfqUserCommand`);
       `RfqEngine::new`, add/set-flag/list handlers with Reply effects; list sorted by cusip
     - Unit tests for each handler and reply; **Property 20: Instrument registry**
