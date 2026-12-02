@@ -15,7 +15,7 @@ A task (or sub-task) is done only when all of the following hold on the exact tr
 3. Tasks touching `interop/` or a phase's interop scenarios also pass `cargo test -p aeron-interop -- --ignored --test-threads=1` locally.
 4. No debug output, `todo!()`, `#[ignore]` without a stated reason, or commented-out code is left behind.
 
-If any step fails, fix the cause and rerun the whole gate until it passes; do not tick the task, do not commit it and do not start the next task in the meantime. Only then tick the checkbox and commit the code, tests and tick together (one commit per task, see `AGENTS.md`). A CI failure found after the commit is fixed in a follow-up commit before the next task starts.
+If any step fails, fix the cause and rerun the whole gate until it passes; do not tick the task, do not commit it and do not start the next task in the meantime. Only then tick the checkbox, commit the code, tests and tick together (one commit per task, see `AGENTS.md`) and push to `origin main`. A CI failure found after the push is fixed in a follow-up commit before the next task starts.
 
 ## Tasks
 
