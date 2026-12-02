@@ -2,6 +2,7 @@
 
 pub mod cluster_member;
 pub mod consensus;
+pub mod election;
 pub mod recording_log;
 
 pub use cluster_member::{ClusterMember, ClusterMemberError};

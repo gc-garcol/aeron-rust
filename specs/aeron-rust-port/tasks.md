@@ -378,7 +378,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - _Requirements: 22.2_
 
 - [ ] 21. Implement Election
-  - [ ] 21.1 Implement the Election state machine
+  - [x] 21.1 Implement the Election state machine
     - All upstream states from INIT to CLOSED; leader heartbeat timeout triggers election; quorum vote transitions candidate to leader; monotonic leadership term id
     - _Requirements: 22.1, 22.3, 22.4, 22.6_
 
