@@ -26,7 +26,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
 
 ## Tasks
 
-- [ ] 1. Set up the example project, release dependencies and gate
+- [x] 1. Set up the example project, release dependencies and gate
   - Create `examples/rfq/` with `Cargo.toml` (package `rfq-example`, edition 2021, empty `[workspace]`, git
     dependencies on `https://github.com/gc-garcol/aeron-rust` tag `v0.1.0` for `aeron-client`, `aeron-driver`,
     `aeron-cluster`, `aeron-cluster-client`, `aeron-sbe`; dev-deps `proptest = "=1.5.0"`, `roxmltree = "=0.21.2"`;

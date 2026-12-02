@@ -13,6 +13,8 @@ members = [
     "interop",
     "benches",
 ]
+# Standalone example that depends on the published release (see examples/rfq).
+exclude = ["examples/rfq"]
 
 [workspace.package]
 version = "0.1.0"

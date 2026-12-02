@@ -35,6 +35,9 @@ Phase 3 highlights:
 
 Task-level detail: [`specs/aeron-rust-port/tasks.md`](specs/aeron-rust-port/tasks.md).
 
+**RFQ example** ([`examples/rfq`](examples/rfq), spec [`specs/rfq-example`](specs/rfq-example/tasks.md)): port of the
+Aeron cookbook RFQ server on the `v0.1.0` release crates. 🚧 In progress: project and gate wired (task 1 of 9).
+
 ## Usage
 
 The crates are installed from GitHub (not crates.io), pinned to a [release](https://github.com/gc-garcol/aeron-rust/releases) tag.

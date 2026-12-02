@@ -20,6 +20,13 @@ step cargo clippy --workspace --all-targets -- -D warnings
 step cargo build --workspace
 step cargo test --workspace
 
+# RFQ example: a standalone project on the release crates (specs/rfq-example, Req 1.5).
+RFQ=examples/rfq/Cargo.toml
+step cargo fmt --manifest-path "$RFQ" --all --check
+step cargo clippy --manifest-path "$RFQ" --all-targets -- -D warnings
+step cargo build --manifest-path "$RFQ"
+step cargo test --manifest-path "$RFQ"
+
 if [[ "${1:-}" == "--interop" ]]; then
     step cargo test -p aeron-interop -- --ignored --test-threads=1
 fi

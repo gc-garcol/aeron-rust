@@ -1,0 +1,25 @@
+[package]
+name = "rfq-example"
+description = "Aeron cookbook RFQ server ported to Rust on the aeron-rust release crates."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+# Standalone project: consumes the published release like any downstream user.
+[workspace]
+
+[dependencies]
+aeron-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.1.0" }
+aeron-driver = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.1.0" }
+aeron-cluster = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.1.0" }
+aeron-cluster-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.1.0" }
+aeron-sbe = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.1.0" }
+
+[dev-dependencies]
+proptest = "=1.5.0"
+roxmltree = "=0.21.2"
+
+[lints.rust]
+unsafe_code = "forbid"
