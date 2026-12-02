@@ -10,9 +10,9 @@ line-by-line translation.
 |-------|-------|--------|
 | 1. Transport | Agrona primitives, wire protocol, Media Driver, client | ✅ Complete (interop gate passed) |
 | 2. Archive | Recording, replay, catalog, replication, archive client | ✅ Complete (interop gate passed) |
-| 3. Cluster | Consensus, election, log replication, snapshots, services, cluster client | 🚧 In progress |
+| 3. Cluster | Consensus, election, log replication, snapshots, services, cluster client | ✅ Complete (interop gate passed) |
 
-Phase 3 progress:
+Phase 3 highlights:
 
 - ✅ Election, log replication and commit, deterministic simulation (Properties 17-20)
 - ✅ Clustered service container, snapshots and recovery (Property 21), session management
@@ -20,7 +20,7 @@ Phase 3 progress:
 - ✅ Networked Rust cluster node (`ClusterNode`): archive-backed log, failover, restart, snapshots
 - ✅ Interop: 10,000 echoes Rust client ↔ Java cluster and Java client ↔ Rust cluster; leader stop,
   restart and partition scenarios
-- ⏳ Phase 3 gate (27)
+- ✅ Phase 3 gate (27): all tests and the Phase 1-3 interop suites pass in CI
 
 Task-level detail: [`specs/aeron-rust-port/tasks.md`](specs/aeron-rust-port/tasks.md).
 

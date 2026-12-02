@@ -453,7 +453,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - Prerequisite for the Rust-cluster scenarios of 26.1 (Java client with Rust cluster, Rust 3-node leader stop, Rust node stop/restart/partition); added after 26.1/26.2 because tasks are not renumbered
     - _Requirements: 22.2, 22.7, 23.1, 23.2, 23.6, 24.2, 24.4, 26.7, 28.3_
 
-- [ ] 27. Final checkpoint - Phase 3 gate: ensure all tests and all interop suites pass
+- [x] 27. Final checkpoint - Phase 3 gate: ensure all tests and all interop suites pass
   - Ensure all tests pass, ask the user if questions arise.
 
 ## Notes
