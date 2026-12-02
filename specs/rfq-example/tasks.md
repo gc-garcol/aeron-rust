@@ -38,7 +38,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
     `aeron_cluster::node::ClusterNodeConfig` from the release, proving the git dependencies resolve
   - _Requirements: 1.1, 1.2, 1.3, 1.5, 1.6, 1.7_
 
-- [ ] 2. Implement the RFQ protocol codec
+- [x] 2. Implement the RFQ protocol codec
   - [x] 2.1 Implement header, errors, fixed strings and enums
     - `MessageHeader`, `CodecError`, `FixedStr<N>` (`Cusip`, `Correlation`), all 9 enums with upstream values and
       strict `TryFrom<i32>`; little-endian read/write helpers with bounds checks
@@ -58,7 +58,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
       `InstrumentsList` (2 entries), `RfqQuotedEvent` and `CreateRfqConfirmEvent`
     - **Property 3: Byte layout matches the upstream schema**
     - _Requirements: 2.2, 2.3, 2.4, 2.6, 18.3_
-  - [ ] 2.4 Write codec round-trip and robustness property tests
+  - [x] 2.4 Write codec round-trip and robustness property tests
     - Generators for all 28 messages (`tests/common/gen.rs`)
     - **Property 1: Codec round-trip**
     - **Property 2: Decoder robustness**
