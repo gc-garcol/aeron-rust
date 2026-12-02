@@ -2,3 +2,6 @@
 **/*.rs.bk
 .claude/settings.local.json
 /examples/rfq/target
+/specs
+!/specs/aeron-rust-port
+!/specs/rfq-example
