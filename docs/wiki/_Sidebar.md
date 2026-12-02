@@ -1,4 +1,5 @@
 - [[Home]]
 - [[Getting Started]]
 - [[Cluster Guide]]
+- [[RFQ Example]]
 - [[Releases and Versioning]]

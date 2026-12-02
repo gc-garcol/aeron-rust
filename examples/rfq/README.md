@@ -1,0 +1,108 @@
+# RFQ example
+
+A Request-For-Quote server on Aeron Cluster, written in Rust on the [`v0.1.0`](https://github.com/gc-garcol/aeron-rust/releases/tag/v0.1.0)
+release crates. It is a port of the Aeron cookbook's
+[step-by-step RFQ server](https://aeron.io/docs/step-by-step-rfq-server/protocol/)
+([upstream code](https://github.com/aeron-io/aeron-cookbook-code/tree/main/rfq)): same SBE protocol (schema id 101),
+same commands and result codes, with the upstream bugs fixed (see [Differences from upstream](#differences-from-upstream)).
+
+The full how-to is on the wiki: [RFQ Example](https://github.com/gc-garcol/aeron-rust/wiki/RFQ-Example).
+
+## What it does
+
+Users `500`, `501` and `502` trade instruments identified by a CUSIP:
+
+1. Anyone adds instruments (`instrument-add`), with a minimum size, and enables or disables them.
+2. A **requester** creates an RFQ: instrument, quantity, buy/sell and an expiry.
+3. Another user **quotes** a price and becomes the **responder**.
+4. The two counter each other's price until one side **accepts** or **rejects** the other's price.
+5. The requester may **cancel** while the RFQ is live. Live RFQs **expire** through a cluster timer. Disabling an
+   instrument cancels its live RFQs.
+
+Each command gets a reply only on the sender's session. Every state change is broadcast to all connected sessions in
+the same order. The state is replicated on 3 members, survives a leader failover, and is saved in cluster snapshots.
+
+## Run it
+
+Three cluster members, one terminal each, from the repository root:
+
+```sh
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 0
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 1
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 2
+```
+
+Then one admin client per user:
+
+```sh
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_admin -- --user 500
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_admin -- --user 501   # or USER_ID=501
+```
+
+A negotiation:
+
+```text
+[500] instrument-add AAA 10
+< add instrument: SUCCESS
+[500] rfq-create AAA 100 buy
+< create RFQ 1: ok
+< RFQ 1 created: BUY 100 AAA (expires at ... ms)       # both users see the broadcasts
+[501] rfq-quote 1 99
+< RFQ 1 quoted at 99 by user 501 (requester 500)
+[500] rfq-counter 1 98
+< RFQ 1 countered at 98
+[501] rfq-accept 1
+< RFQ 1 accepted at 98 by user 501 (requester 500, responder 501)
+```
+
+Type `help` in `rfq_admin` for every command. Type `snapshot` in the leader's `rfq_node` terminal to take a snapshot.
+Each member keeps its files in `target/rfq-example/member-<id>`. Delete that directory to start from an empty state.
+
+| Binary | Ports | Options |
+|--------|-------|---------|
+| `rfq_node <0-2>` | `202m0..202m4` for member `m` (ingress, consensus, log, catch-up, archive) | none |
+| `rfq_admin` | ephemeral egress port, embedded media driver | `--user <id>` (or `USER_ID`), `--endpoints <id=host:port,...>` |
+
+## Layout
+
+| Path | Contents |
+|------|----------|
+| `schema/protocol-codecs.xml` | Upstream SBE schema, vendored as the test oracle |
+| `src/protocol/` | Hand-written codecs for the 28 messages at the schema's fixed offsets |
+| `src/domain/` | `RfqEngine`: a pure, deterministic state machine that returns effects (reply, broadcast, timers) |
+| `src/service.rs` | `RfqService`: the `ClusteredService` that decodes ingress, runs the engine and applies its effects |
+| `src/snapshot.rs` | Snapshot format (`RFQSNAP1`) and restore validation |
+| `src/admin.rs` | Command-line parsing and egress formatting for `rfq_admin` |
+| `src/bin/` | `rfq_node`, `rfq_admin` |
+
+## Tests
+
+```sh
+cargo test --manifest-path examples/rfq/Cargo.toml
+```
+
+The tests cover:
+
+- byte-level codec tests checked against the vendored schema;
+- engine unit tests for every result code;
+- `proptest` properties (at least 100 cases each) against an independent oracle, including round-trip, robustness,
+  validation order, determinism and snapshot round-trip;
+- service tests on a fake cluster;
+- end-to-end tests on a real 3-member cluster: happy path, expiry, snapshot plus full restart, and leader failover.
+
+`scripts/gate.sh` runs fmt, clippy and the tests for this example as well as the workspace.
+
+## Differences from upstream
+
+| Upstream | Here |
+|----------|------|
+| No snapshots | Full snapshot and restore |
+| Disabling an instrument leaves its RFQs live | It cancels them (`RfqCanceledEvent`) |
+| Counter/accept/reject price-setter checks are inverted or missing | Only the side that did not set the current price may counter, accept or reject |
+| `RfqQuotedEvent` carries the rfq id as user ids | Carries the real requester and responder |
+| Cancel does not validate the user | `UNKNOWN_USER` is checked first |
+| Expiry timer stays armed after an RFQ ends | Cancelled on every terminal state |
+| Instrument list in hash order | Ascending CUSIP |
+| picocli/JLine REPL | Plain stdin REPL |
+
+The full list with rationale is the table at the end of [`specs/rfq-example/requirements.md`](../../specs/rfq-example/requirements.md).

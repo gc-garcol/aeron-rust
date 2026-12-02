@@ -11,6 +11,7 @@ line-by-line translation.
 > |-------|----------------|
 > | 🚀 **[Getting Started](https://github.com/gc-garcol/aeron-rust/wiki/Getting-Started)** | Add the crates, run a media driver, publish and subscribe |
 > | 🗳️ **[Cluster Guide](https://github.com/gc-garcol/aeron-rust/wiki/Cluster-Guide)** | Write a replicated service, run `ClusterNode` members, connect with `AeronCluster` |
+> | 💱 **[RFQ Example](https://github.com/gc-garcol/aeron-rust/wiki/RFQ-Example)** | A complete replicated RFQ server: run it, use the admin client, see how it is built |
 > | 🏷️ **[Releases and Versioning](https://github.com/gc-garcol/aeron-rust/wiki/Releases-and-Versioning)** | Version policy, upgrading, cutting a release |
 >
 > Wiki sources live in [`docs/wiki`](docs/wiki).
