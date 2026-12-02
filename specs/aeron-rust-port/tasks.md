@@ -364,7 +364,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
 
 ### Phase 3: Cluster
 
-- [ ] 20. Implement Cluster foundations in `aeron-cluster`
+- [x] 20. Implement Cluster foundations in `aeron-cluster`
   - [x] 20.1 Implement `RecordingLog`
     - Entry layout (recording id, leadership term id, term base log position, log position, timestamp, service id, type, archive endpoint) compatible with upstream
     - _Requirements: 24.3_
@@ -373,7 +373,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - **Property 22: Recording log entry round-trip**
     - **Validates: Requirements 24.6**
 
-  - [ ] 20.3 Implement cluster member configuration and consensus messaging
+  - [x] 20.3 Implement cluster member configuration and consensus messaging
     - Cluster member parsing, consensus publisher/adapter for CanvassPosition, RequestVote, Vote, NewLeadershipTerm, AppendPosition, CommitPosition, CatchupPosition, StopCatchup using SBE codecs
     - _Requirements: 22.2_
 

@@ -10,10 +10,12 @@ publish.workspace = true
 [dependencies]
 aeron-archive.workspace = true
 aeron-client.workspace = true
+aeron-protocol.workspace = true
 aeron-sbe.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+aeron-driver.workspace = true
 proptest.workspace = true
 
 [lints]

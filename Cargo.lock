@@ -65,6 +65,8 @@ version = "0.1.0"
 dependencies = [
  "aeron-archive",
  "aeron-client",
+ "aeron-driver",
+ "aeron-protocol",
  "aeron-sbe",
  "proptest",
  "thiserror",
