@@ -108,7 +108,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
 - [x] 4. Checkpoint - Ensure all tests pass
   - Run the full gate; review that every result code of every command has a unit test (Req 18.2).
 
-- [ ] 5. Implement the clustered service and snapshots
+- [x] 5. Implement the clustered service and snapshots
   - [x] 5.1 Implement `RfqService` and its effect application
     - `ClusteredService` impl per the design; decode → `Command` → engine → apply; Reply only to sender, Broadcast to
       all sessions ascending; diagnostics; no role branching
@@ -125,7 +125,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
     - **Property 14: Snapshot round-trip and continuation equivalence**
     - **Property 15: Malformed snapshots are rejected**
     - _Requirements: 6.5, 15.1, 15.2, 15.3, 15.4, 15.5_
-  - [ ] 5.3 Write determinism property tests
+  - [x] 5.3 Write determinism property tests
     - **Property 13: Determinism** (leader vs follower instances, two leaders, same log)
     - _Requirements: 14.1, 14.2, 14.3, 18.1_
 
