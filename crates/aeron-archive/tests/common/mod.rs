@@ -1,7 +1,7 @@
 //! Test harness: an embedded Rust driver, an archive, and a raw control-protocol client.
 #![allow(dead_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use aeron_archive::{Archive, ArchiveContext};
@@ -239,5 +239,20 @@ pub fn wait(mut cond: impl FnMut() -> bool) {
     while !cond() {
         assert!(Instant::now() < deadline, "timed out waiting");
         std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Simulates an unclean shutdown of a closed archive: the given recordings lose their stop
+/// position and stop timestamp, as when the archive is killed while recording them.
+pub fn force_unstopped(archive_dir: &Path, recording_ids: &[i64]) {
+    let mut catalog = aeron_archive::Catalog::open(
+        archive_dir,
+        aeron_archive::catalog::DEFAULT_CAPACITY,
+        None,
+        0,
+    )
+    .unwrap();
+    for id in recording_ids {
+        catalog.extend(*id).unwrap();
     }
 }

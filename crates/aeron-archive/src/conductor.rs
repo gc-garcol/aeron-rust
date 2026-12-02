@@ -95,12 +95,15 @@ impl ArchiveConductor {
         let clock = SystemEpochClock;
         let now_ms = clock.time();
         let mut mark_file = ArchiveMarkFile::create(&ctx, archive_id, now_ms)?;
-        let catalog = Catalog::open(
+        let mut catalog = Catalog::open(
             &ctx.archive_dir,
             ctx.catalog_capacity,
             None,
             ctx.catalog_file_sync_level,
         )?;
+        // Repair recordings left unstopped by an unclean shutdown before any control
+        // request can see them as active (`Catalog.refreshCatalog(fixOnRefresh = true)`).
+        catalog.refresh_catalog(&ctx.archive_dir, now_ms)?;
         let requests = Arc::new(Mutex::new(Vec::new()));
         let mut control_subscriptions = Vec::new();
         let mut channels = vec![(
