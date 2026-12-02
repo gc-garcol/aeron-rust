@@ -133,7 +133,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
   - Run the full gate; the service is complete and verified without a network.
 
 - [ ] 7. Implement the binaries
-  - [ ] 7.1 Implement the admin command parser and formatter
+  - [x] 7.1 Implement the admin command parser and formatter
     - `admin::{parse_line, describe, CorrelationIds, USAGE}` per the design
     - Unit tests: every command incl. defaults (`enabled`, expire 30 s), each malformed form (unknown command,
       missing/non-numeric args, cusip > 9 chars, bad side), `describe` for every message type and failure result
