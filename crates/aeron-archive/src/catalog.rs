@@ -62,6 +62,10 @@ pub enum CatalogError {
     /// File system failure.
     #[error("catalog I/O error: {0}")]
     Io(#[from] std::io::Error),
+    /// The stop position of a recording left unstopped could not be recovered from its
+    /// segment files; the reason names the file.
+    #[error("cannot recover stop position of recording {recording_id}: {reason}")]
+    Recovery { recording_id: i64, reason: String },
 }
 
 /// Checksum over a descriptor (`io.aeron.archive.checksum.Checksum`).
@@ -587,6 +591,40 @@ impl Catalog {
         self.update_i64(recording_id, START_TIMESTAMP_OFFSET, timestamp)
     }
 
+    /// Repairs recordings left without a stop position by an unclean shutdown
+    /// (`Catalog.refreshCatalog(fixOnRefresh = true)` at 1.53.0): each VALID descriptor whose
+    /// stop position is `NULL_VALUE` gets the stop position recovered from its segment files
+    /// in `archive_dir` and the stop timestamp `now_ms`. Without this such a recording stays
+    /// "active" forever and can be neither extended nor replicated into. Returns the ids
+    /// repaired.
+    pub fn refresh_catalog(
+        &mut self,
+        archive_dir: &Path,
+        now_ms: i64,
+    ) -> Result<Vec<i64>, CatalogError> {
+        let unstopped: Vec<RecordingDescriptorEntry> = self
+            .recordings_from(0)
+            .filter(|d| d.stop_position == NULL_VALUE)
+            .collect();
+        let mut repaired = Vec::with_capacity(unstopped.len());
+        for d in unstopped {
+            let stop_position = crate::segment::recover_stop_position(
+                archive_dir,
+                d.recording_id,
+                d.start_position,
+                d.term_buffer_length as usize,
+                d.segment_file_length as usize,
+            )
+            .map_err(|e| CatalogError::Recovery {
+                recording_id: d.recording_id,
+                reason: e.to_string(),
+            })?;
+            self.record_stop(d.recording_id, stop_position, now_ms)?;
+            repaired.push(d.recording_id);
+        }
+        Ok(repaired)
+    }
+
     /// Marks a recording as extending again (stop position/timestamp cleared, Req 17.4).
     pub fn extend(&mut self, recording_id: i64) -> Result<(), CatalogError> {
         self.update_i64(recording_id, STOP_TIMESTAMP_OFFSET, NULL_VALUE)?;
@@ -688,6 +726,79 @@ mod tests {
         assert_eq!(c.add_new_recording(sample(3)).unwrap(), 3);
         let ids: Vec<i64> = c.recordings_from(0).map(|r| r.recording_id).collect();
         assert_eq!(ids, vec![0, 1, 3]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A recording cut off by a crash after one 64-byte frame (64 KiB segment).
+    fn crashed_recording(d: &Path, recording_id: i64) -> RecordingDescriptorEntry {
+        let mut segment = vec![0u8; 64 * 1024];
+        segment[0..4].copy_from_slice(&60i32.to_le_bytes());
+        segment[6..8].copy_from_slice(&1u16.to_le_bytes());
+        let name = crate::segment::segment_file_name(recording_id, 0);
+        std::fs::write(d.join(name), segment).unwrap();
+        RecordingDescriptorEntry {
+            segment_file_length: 64 * 1024,
+            ..sample(recording_id as i32)
+        }
+    }
+
+    #[test]
+    fn refresh_catalog_repairs_only_unstopped_valid_recordings() {
+        let d = dir("refresh");
+        let mut c = Catalog::open(&d, DEFAULT_CAPACITY, Some(Box::new(Crc32)), 0).unwrap();
+        c.add_new_recording(crashed_recording(&d, 0)).unwrap();
+        c.add_new_recording(sample(1)).unwrap();
+        c.record_stop(1, 4096, 99).unwrap();
+        c.add_new_recording(crashed_recording(&d, 2)).unwrap();
+        c.change_state(2, RecordingState::Deleted).unwrap();
+        let offset = c.offset_of(0).unwrap();
+        let end = offset + DESCRIPTOR_HEADER_LENGTH + get_i32(&c.buffer, offset) as usize;
+        drop(c);
+        let before = std::fs::read(d.join(CATALOG_FILE_NAME)).unwrap();
+
+        let mut c = Catalog::open(&d, DEFAULT_CAPACITY, Some(Box::new(Crc32)), 0).unwrap();
+        assert_eq!(c.refresh_catalog(&d, 1234).unwrap(), vec![0]);
+        let r0 = c.descriptor(0).unwrap();
+        assert_eq!((r0.stop_position, r0.stop_timestamp), (64, 1234));
+        let r1 = c.descriptor(1).unwrap();
+        assert_eq!((r1.stop_position, r1.stop_timestamp), (4096, 99));
+        drop(c);
+        // Only recording 0's descriptor changed: stopped and DELETED ones are untouched.
+        let after = std::fs::read(d.join(CATALOG_FILE_NAME)).unwrap();
+        assert_eq!(before[..offset], after[..offset]);
+        assert_eq!(before[end..], after[end..]);
+
+        // Persisted, checksum still valid on reopen, and nothing left to repair.
+        let mut c = Catalog::open(&d, DEFAULT_CAPACITY, Some(Box::new(Crc32)), 0).unwrap();
+        let r0 = c.descriptor(0).unwrap();
+        assert_eq!((r0.stop_position, r0.stop_timestamp), (64, 1234));
+        assert!(c.refresh_catalog(&d, 5678).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn refresh_catalog_error_names_recording_and_file() {
+        let d = dir("refresh-error");
+        let mut c = Catalog::open(&d, DEFAULT_CAPACITY, None, 0).unwrap();
+        c.add_new_recording(sample(0)).unwrap();
+        c.add_new_recording(sample(1)).unwrap();
+        // The highest segment of recording 1 cannot be read: it is a directory.
+        let path = d.join(crate::segment::segment_file_name(1, 0));
+        std::fs::create_dir_all(&path).unwrap();
+        let err = c.refresh_catalog(&d, 1).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CatalogError::Recovery {
+                    recording_id: 1,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        let message = err.to_string();
+        assert!(message.contains("recording 1"), "{message}");
+        assert!(message.contains(&path.display().to_string()), "{message}");
         let _ = std::fs::remove_dir_all(d);
     }
 
