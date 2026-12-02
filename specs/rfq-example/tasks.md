@@ -65,7 +65,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
     - _Requirements: 2.7, 2.8, 2.9, 2.10, 18.1_
 
 - [ ] 3. Implement the RFQ domain engine
-  - [ ] 3.1 Implement users, instruments and the RFQ state machine
+  - [x] 3.1 Implement users, instruments and the RFQ state machine
     - `VALID_USERS`/`is_valid_user`; `Instruments` (BTreeMap, add-replace, set_enabled, sorted iteration);
       `RfqState::{can_transition, is_live}`; `Rfq` with `transition`, `price_setter`, `is_involved`
     - Unit tests: user set; instrument add/replace/enable/unknown; exhaustive 7x7 `can_transition` table; terminal

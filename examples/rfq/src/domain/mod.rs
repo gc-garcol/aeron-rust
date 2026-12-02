@@ -1,0 +1,11 @@
+//! The RFQ domain: static data (users, instruments) and the RFQ state machine.
+//!
+//! Pure and deterministic (design decision C2): no networking, clocks or cluster types here.
+
+mod instruments;
+mod rfq;
+mod users;
+
+pub use instruments::{Instrument, Instruments};
+pub use rfq::{Rfq, RfqState, NULL_PRICE, NULL_USER};
+pub use users::{is_valid_user, VALID_USERS};
