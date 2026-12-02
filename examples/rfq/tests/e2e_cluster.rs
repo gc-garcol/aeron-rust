@@ -466,3 +466,33 @@ fn happy_path() {
     a.client.close();
     b.client.close();
 }
+
+#[test]
+fn expiry_via_cluster_timer() {
+    let _serial = serial();
+    let env = Env::new("expiry");
+    let cluster = RfqCluster::start(&env);
+    cluster.await_leader();
+    let aeron = env.aeron();
+    let mut a = User::connect(&aeron, &cluster, 500);
+    let mut b = User::connect(&aeron, &cluster, 501);
+
+    assert_eq!(a.command("instrument-add AAA 10"), (0, "SUCCESS"));
+    let created_at = Instant::now();
+    assert_eq!(a.command("rfq-create AAA 100 sell 2"), (1, "SUCCESS"));
+    let expired: Message = RfqExpiredEvent {
+        rfq_id: 1,
+        requester_user_id: 500,
+        responder_user_id: i32::MIN,
+    }
+    .into();
+    for u in [&mut a, &mut b] {
+        u.wait_for("RfqExpiredEvent", |m| *m == expired);
+    }
+    // Fired by the timer at the deadline, not before.
+    assert!(created_at.elapsed() >= Duration::from_millis(1_500));
+    assert_eq!(b.command("rfq-quote 1 99"), (-1, "INVALID_TRANSITION"));
+    assert_eq!(a.command("rfq-cancel 1"), (-1, "INVALID_TRANSITION"));
+    a.client.close();
+    b.client.close();
+}

@@ -157,7 +157,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
     - `happy_path`: add instrument, list, create, quote, counter, accept; Confirms only to the sender, both clients
       get every Broadcast in the same order
     - _Requirements: 3.3, 3.4, 18.4, 18.6_
-  - [ ] 8.2 Write the expiry e2e test
+  - [x] 8.2 Write the expiry e2e test
     - `expiry_via_cluster_timer`: RFQ expires through a real cluster timer; later quote gets `INVALID_TRANSITION`
     - _Requirements: 12.1, 18.5_
   - [ ] 8.3 Write the snapshot and full-restart e2e test
