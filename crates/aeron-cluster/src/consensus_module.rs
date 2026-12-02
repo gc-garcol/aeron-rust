@@ -31,6 +31,12 @@ use aeron_sbe::cluster::{
 };
 use std::collections::BTreeMap;
 
+mod sessions;
+pub use sessions::{
+    EgressMessage, CLIENT_PROTOCOL_SEMANTIC_VERSION, SESSION_INVALID_VERSION_MSG,
+    SESSION_REJECTED_MSG, SESSION_TIMEOUT_DEFAULT_NS, SESSION_TIMEOUT_MSG,
+};
+
 /// The member's log and persistent state (archive recording, log publication and
 /// subscription, recording log and node state file in production).
 pub trait LogBackend {
@@ -126,6 +132,17 @@ pub struct ConsensusModuleConfig {
     pub election: ElectionConfig,
     /// Number of clustered services on the member (service ids `0..service_count`).
     pub service_count: usize,
+    /// A session without a keepalive or message for this long is closed (Req 26.5).
+    pub session_timeout_ns: i64,
+}
+
+/// Client session bookkeeping outside the replicated state.
+struct SessionState {
+    authenticator: Box<dyn aeron_archive::Authenticator>,
+    pending: Vec<sessions::PendingSession>,
+    awaiting_open: Vec<sessions::AwaitingOpen>,
+    egress: Vec<EgressMessage>,
+    timeout_ns: i64,
 }
 
 /// A snapshot in progress at `log_position` (the end of its ClusterActionRequest).
@@ -335,6 +352,7 @@ pub struct ConsensusModuleCore<B: LogBackend> {
     recovered_services: BTreeMap<i32, ServiceSnapshot>,
     /// Position of the snapshot the member recovered from, if any.
     recovered_snapshot_position: Option<i64>,
+    sessions: SessionState,
 }
 
 impl<B: LogBackend + std::fmt::Debug> std::fmt::Debug for ConsensusModuleCore<B> {
@@ -743,6 +761,13 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
             pending_snapshot: None,
             recovered_services: BTreeMap::new(),
             recovered_snapshot_position: snapshot_position,
+            sessions: SessionState {
+                authenticator: Box::new(aeron_archive::NullAuthenticator),
+                pending: Vec::new(),
+                awaiting_open: Vec::new(),
+                egress: Vec::new(),
+                timeout_ns: config.session_timeout_ns,
+            },
         }
         .with_recovered(recovered)
     }
@@ -843,6 +868,17 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         self.check_appendable()?;
         if !self.state.sessions.contains_key(&cluster_session_id) {
             return Err(IngressError::UnknownSession);
+        }
+        if matches!(reason, CloseReason::Timeout | CloseReason::ServiceAction) {
+            let detail = match reason {
+                CloseReason::Timeout => "TIMEOUT",
+                _ => "SERVICE_ACTION",
+            };
+            self.send_session_event(
+                cluster_session_id,
+                aeron_sbe::cluster::EventCode::Closed,
+                detail,
+            );
         }
         let bytes = encode_session_close_event(
             self.st.leadership_term_id,
@@ -1154,6 +1190,7 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         });
         // A snapshot in progress is abandoned; the action is taken again if requested.
         self.pending_snapshot = None;
+        self.reset_pending_sessions();
         self.st.role = Role::Follower;
         self.election = Some(Election::new(
             self.st.config,
@@ -1175,7 +1212,7 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
     /// One duty cycle.
     pub fn do_work(&mut self, transport: &mut dyn ConsensusTransport, now_ns: i64) -> usize {
         if self.election.is_some() {
-            return match self.with_election(transport, |e, io| e.do_work(io, now_ns)) {
+            let work = match self.with_election(transport, |e, io| e.do_work(io, now_ns)) {
                 Some(Ok(work)) => work,
                 Some(Err(e)) => {
                     self.record_election_error(e);
@@ -1183,6 +1220,10 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
                 }
                 None => 0,
             };
+            if self.is_active_leader() {
+                self.on_became_leader(now_ns);
+            }
+            return work;
         }
         let mut work = self.backend.poll_follower_log();
         match self.st.role {
@@ -1193,6 +1234,8 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         if self.is_active_leader() {
             work += self.fire_timers(now_ns);
             work += self.check_control_toggle(now_ns);
+            work += self.process_pending_sessions(now_ns);
+            work += self.check_session_timeouts(now_ns);
         }
         work
     }

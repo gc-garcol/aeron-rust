@@ -414,7 +414,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
 - [x] 23. Checkpoint - Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 24. Implement Clustered Service Container, snapshots and sessions
+- [x] 24. Implement Clustered Service Container, snapshots and sessions
   - [x] 24.1 Implement `ClusteredService` trait and `ClusteredServiceContainer`
     - Callbacks (start, session open/close, session message, timer, take snapshot, role change, terminate, new leadership term); timer scheduling/cancel, session offer, cluster time and log position; deliver only up to Commit_Position; discard egress when not leader with success result; multiple services by service id
     - _Requirements: 25.1, 25.2, 25.3, 25.4, 25.5_
@@ -427,7 +427,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - **Property 21: Snapshot + replay equals full replay**
     - **Validates: Requirements 24.5**
 
-  - [ ] 24.4 Implement cluster session management
+  - [x] 24.4 Implement cluster session management
     - Session connect/close, keepalive tracking, session timeout closing with reason TIMEOUT and notifying services, authenticator integration
     - _Requirements: 26.5, 26.6_
 

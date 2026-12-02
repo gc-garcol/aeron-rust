@@ -576,6 +576,7 @@ pub struct SimulationConfig {
     /// Duty cycle period of every member.
     pub step_ns: i64,
     pub election: ElectionConfig,
+    pub session_timeout_ns: i64,
 }
 
 impl Default for SimulationConfig {
@@ -587,6 +588,7 @@ impl Default for SimulationConfig {
             max_delay_ns: 5_000_000,
             drop_probability: 0.0,
             step_ns: 1_000_000,
+            session_timeout_ns: crate::consensus_module::SESSION_TIMEOUT_DEFAULT_NS,
             election: ElectionConfig {
                 election_timeout_ns: 200_000_000,
                 election_status_interval_ns: 20_000_000,
@@ -707,9 +709,14 @@ impl Simulation {
     }
 
     fn start_node(&mut self, id: i32) {
-        let (seed, now, election) = {
+        let (seed, now, election, w_session_timeout) = {
             let w = self.world.borrow();
-            (w.config.seed, w.now_ns, w.config.election)
+            (
+                w.config.seed,
+                w.now_ns,
+                w.config.election,
+                w.config.session_timeout_ns,
+            )
         };
         let (term, base) = {
             let w = self.world.borrow();
@@ -733,6 +740,7 @@ impl Simulation {
                     .as_ref()
                     .map(|(count, _)| *count)
                     .unwrap_or(0),
+                session_timeout_ns: w_session_timeout,
             },
             self.members.clone(),
             backend,
