@@ -26,15 +26,36 @@ Task-level detail: [`specs/aeron-rust-port/tasks.md`](specs/aeron-rust-port/task
 
 ## Usage
 
-The crates are not on crates.io; depend on them from GitHub, pinned to a release tag:
+The crates are installed from GitHub (not crates.io), pinned to a [release](https://github.com/gc-garcol/aeron-rust/releases) tag.
+Requires Rust `1.100.1` or newer.
 
 ```toml
 [dependencies]
-aeron-client         = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.1.0" }
-aeron-cluster-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.1.0" }
+aeron-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.1.0" }
 ```
 
-Any crate of the workspace can be named this way. Requires Rust `1.100.1` or newer.
+| To | Add |
+|----|-----|
+| Publish/subscribe | `aeron-client` (+ `aeron-driver` to embed the media driver) |
+| Record and replay | `aeron-archive`, `aeron-archive-client` |
+| Run a replicated service | `aeron-cluster` |
+| Call a cluster | `aeron-cluster-client` |
+
+**Cluster quick start**: a 3-member echo cluster and a client, all local:
+
+```sh
+cargo run -p aeron-cluster --example cluster_node -- 0     # three terminals: 0, 1, 2
+cargo run -p aeron-cluster-client --example cluster_client
+```
+
+Guides: [Getting Started](https://github.com/gc-garcol/aeron-rust/wiki/Getting-Started),
+[Cluster Guide](https://github.com/gc-garcol/aeron-rust/wiki/Cluster-Guide) (sources in [`docs/wiki`](docs/wiki)).
+
+## Versioning
+
+All crates share one version, released as tag `vX.Y.Z` ([SemVer](https://semver.org); `0.x` minors may break).
+Changes: [CHANGELOG](CHANGELOG.md). Maintainers release with `scripts/release.sh X.Y.Z`
+([details](https://github.com/gc-garcol/aeron-rust/wiki/Releases-and-Versioning)).
 
 ## Layout
 

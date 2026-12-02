@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes are listed here. The project follows [Semantic Versioning](https://semver.org);
+while the version is `0.x`, a minor release may contain breaking changes. Every crate of the
+workspace shares one version and is released together under the tag `v<version>`.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-02
+
+First release: all three phases of the port, interoperable with upstream Aeron `1.53.0`.
+
+### Added
+
+- **Transport**: Agrona-equivalent shared-memory primitives, wire protocol and SBE codecs, Media
+  Driver (IPC, UDP unicast/multicast, MDC/MDS) and client library.
+- **Archive**: recording, replay, catalog, archive control protocol, replication with live merge,
+  archive client.
+- **Cluster**: consensus module (election, log replication, commit), snapshots and recovery,
+  clustered service container, session management, networked cluster member (`ClusterNode`),
+  `AeronCluster` client.
+- Interop suites against Java/C Aeron `1.53.0` for every phase, run in CI.
+
+[Unreleased]: https://github.com/gc-garcol/aeron-rust/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/gc-garcol/aeron-rust/releases/tag/v0.1.0
