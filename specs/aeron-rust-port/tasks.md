@@ -403,7 +403,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - **Property 19: Commit position is non-decreasing**
     - **Validates: Requirements 23.5**
 
-  - [ ] 22.3 Implement follower catchup
+  - [x] 22.3 Implement follower catchup
     - Catch up lagging followers via archive replication from the leader, then merge into the live log
     - _Requirements: 23.6_
 

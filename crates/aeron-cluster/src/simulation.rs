@@ -78,6 +78,10 @@ struct MemberLinks {
     /// The subscription has a catch-up destination: the leader replays its archived log
     /// from this member's position, so the image joins there.
     catchup: bool,
+    /// The subscription has the live log destination.
+    live: bool,
+    /// Leader: followers it replays its log to for catch-up, by replay session id.
+    catchup_replays: Vec<(i32, i64)>,
     replay_to: Option<i64>,
     replication: Option<(i32, i64)>,
 }
@@ -210,6 +214,8 @@ impl LogBackend for SimBackend {
         links.publication = None;
         links.subscription = None;
         links.catchup = false;
+        links.live = false;
+        links.catchup_replays.clear();
     }
     fn append_log(&mut self, message: &[u8]) -> Option<i64> {
         let mut w = self.world.borrow_mut();
@@ -296,6 +302,7 @@ impl LogBackend for SimBackend {
         let links = w.links.entry(self.member_id).or_default();
         links.subscription = Some((log_session_id, None));
         links.catchup = catchup;
+        links.live = false;
     }
     fn has_follower_log_subscription(&self) -> bool {
         self.world
@@ -318,9 +325,16 @@ impl LogBackend for SimBackend {
             return FollowerJoin::NoImage;
         }
         // A live image joins at the publication's current position; a catch-up image at this
-        // member's position, where the leader's archive replay starts.
+        // member's position, once the leader's archive replay to it has started.
         let catchup = w.links.get(&self.member_id).is_some_and(|l| l.catchup);
         let join_position = if catchup {
+            let replaying = w.links[&leader]
+                .catchup_replays
+                .iter()
+                .any(|(f, _)| *f == self.member_id);
+            if !replaying {
+                return FollowerJoin::NoImage;
+            }
             w.storage[&self.member_id].append_position
         } else {
             w.storage[&leader].append_position
@@ -352,6 +366,51 @@ impl LogBackend for SimBackend {
             return false;
         };
         !w.connected(leader, self.member_id) || w.leader_of_session(session) != Some(leader)
+    }
+    fn has_catchup_destination(&self) -> bool {
+        self.world
+            .borrow()
+            .links
+            .get(&self.member_id)
+            .is_some_and(|l| l.catchup)
+    }
+    fn remove_catchup_destination(&mut self) {
+        if let Some(l) = self.world.borrow_mut().links.get_mut(&self.member_id) {
+            l.catchup = false;
+        }
+    }
+    fn has_live_destination(&self) -> bool {
+        self.world
+            .borrow()
+            .links
+            .get(&self.member_id)
+            .is_some_and(|l| l.live)
+    }
+    fn add_live_destination(&mut self) {
+        if let Some(l) = self.world.borrow_mut().links.get_mut(&self.member_id) {
+            l.live = true;
+        }
+    }
+    fn start_catchup_replay(
+        &mut self,
+        follower_member_id: i32,
+        _position: i64,
+        _endpoint: &str,
+    ) -> i64 {
+        let mut w = self.world.borrow_mut();
+        w.seq += 1;
+        let replay_session_id = w.seq as i64;
+        w.links
+            .entry(self.member_id)
+            .or_default()
+            .catchup_replays
+            .push((follower_member_id, replay_session_id));
+        replay_session_id
+    }
+    fn stop_catchup_replay(&mut self, follower_member_id: i32, _replay_session_id: i64) {
+        if let Some(l) = self.world.borrow_mut().links.get_mut(&self.member_id) {
+            l.catchup_replays.retain(|(f, _)| *f != follower_member_id);
+        }
     }
     fn truncate_log(&mut self, _leadership_term_id: i64, position: i64) {
         let mut w = self.world.borrow_mut();

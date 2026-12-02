@@ -14,7 +14,7 @@ use crate::consensus::{
 };
 use crate::election::{
     is_leader_heartbeat_timeout, Election, ElectionConfig, ElectionError, ElectionHost, ElectionIo,
-    ElectionState, FollowerJoin, ReplicationStatus, Role, TermEntry,
+    ElectionState, FollowerJoin, ReplayedTermEvent, ReplicationStatus, Role, TermEntry,
 };
 use aeron_sbe::cluster::{BooleanType, NewLeadershipTerm};
 
@@ -57,6 +57,23 @@ pub trait LogBackend {
     fn poll_follower_log(&mut self) -> usize;
     /// Follower: the joined log image went away (leader gone or unreachable).
     fn is_follower_image_closed(&self) -> bool;
+    /// Follower: the log subscription still has its catch-up destination.
+    fn has_catchup_destination(&self) -> bool;
+    /// Follower: StopCatchup received; the catch-up destination is removed.
+    fn remove_catchup_destination(&mut self);
+    /// Follower: the live log destination was added to the log subscription.
+    fn has_live_destination(&self) -> bool;
+    fn add_live_destination(&mut self);
+    /// Leader: replays the recorded log from `position` to `follower_member_id`'s catch-up
+    /// endpoint (`archive.startReplay` on the follower catch-up channel); returns the replay
+    /// session id.
+    fn start_catchup_replay(
+        &mut self,
+        follower_member_id: i32,
+        position: i64,
+        endpoint: &str,
+    ) -> i64;
+    fn stop_catchup_replay(&mut self, follower_member_id: i32, replay_session_id: i64);
     fn truncate_log(&mut self, leadership_term_id: i64, position: i64);
     /// Recording log `ensureCoherent`.
     #[allow(clippy::too_many_arguments)]
@@ -103,6 +120,39 @@ struct CmState {
     /// Last append position reported to the leader.
     last_appended_position: i64,
     time_of_last_catchup_progress_ns: i64,
+    /// Log position up to which this member's log adapter has processed the log.
+    log_cursor: i64,
+    replayed_term_events: Vec<ReplayedTermEvent>,
+}
+
+/// `ConsensusModuleAgent.APPEND_POSITION_FLAG_CATCHUP`.
+pub const APPEND_POSITION_FLAG_CATCHUP: u8 = 1;
+
+/// How close to the leader's position a catching-up follower adds the live destination
+/// (`min(termLength / 4, LIVE_ADD_MAX_WINDOW)` for 64 KiB terms).
+pub const CATCHUP_NEAR_LIVE_WINDOW: i64 = 16 * 1024;
+
+/// Leader: once a catching-up follower reached the leader's log, stop its replay and send
+/// StopCatchup (`trackCatchupCompletion`).
+fn track_catchup_completion<B: LogBackend>(
+    backend: &mut B,
+    follower: &mut ClusterMember,
+    transport: &mut dyn ConsensusTransport,
+    leadership_term_id: i64,
+    flags: u8,
+) {
+    if (follower.catchup_replay_session_id != NULL_VALUE
+        || flags & APPEND_POSITION_FLAG_CATCHUP != 0)
+        && follower.log_position >= backend.append_position()
+    {
+        if follower.catchup_replay_session_id != NULL_VALUE {
+            backend.stop_catchup_replay(follower.id, follower.catchup_replay_session_id);
+        }
+        if ConsensusPublisher.stop_catchup(transport, follower.id, leadership_term_id, follower.id)
+        {
+            follower.catchup_replay_session_id = NULL_VALUE;
+        }
+    }
 }
 
 /// Why an ingress message was not appended.
@@ -163,6 +213,8 @@ pub struct ConsensusModuleCore<B: LogBackend> {
     backend: B,
     /// Events since the last [`take_events`](Self::take_events).
     events: Vec<ClusterEvent>,
+    /// State transitions of the last completed election.
+    last_election_transitions: Vec<(ElectionState, ElectionState, String)>,
 }
 
 impl<B: LogBackend + std::fmt::Debug> std::fmt::Debug for ConsensusModuleCore<B> {
@@ -183,7 +235,35 @@ struct HostView<'a, B: LogBackend> {
     events: &'a mut Vec<ClusterEvent>,
 }
 
+impl<B: LogBackend> HostView<'_, B> {
+    /// Log adapter: processes log messages in `[log_cursor, to)`, collecting
+    /// NewLeadershipTermEvents (the module follows their term, as upstream).
+    fn scan_log(&mut self, to: i64) {
+        if to <= self.st.log_cursor {
+            return;
+        }
+        for (end, bytes) in self.backend.read_log(self.st.log_cursor, to) {
+            if let Ok(aeron_sbe::cluster::Message::NewLeadershipTermEvent(e)) =
+                aeron_sbe::cluster::Message::decode(&bytes)
+            {
+                self.st.leadership_term_id = e.leadership_term_id;
+                self.st.replayed_term_events.push(ReplayedTermEvent {
+                    leadership_term_id: e.leadership_term_id,
+                    log_position: e.log_position,
+                    timestamp: e.timestamp,
+                    term_base_log_position: e.term_base_log_position,
+                });
+            }
+            self.st.log_cursor = end;
+        }
+        self.st.log_cursor = self.st.log_cursor.max(to);
+    }
+}
+
 impl<B: LogBackend> ElectionHost for HostView<'_, B> {
+    fn take_replayed_term_events(&mut self) -> Vec<ReplayedTermEvent> {
+        std::mem::take(&mut self.st.replayed_term_events)
+    }
     fn role(&self) -> Role {
         self.st.role
     }
@@ -210,10 +290,15 @@ impl<B: LogBackend> ElectionHost for HostView<'_, B> {
     }
     fn start_log_replay(&mut self, from: i64, to: i64) {
         self.st.replaying = true;
+        self.st.log_cursor = from;
         self.backend.start_log_replay(from, to);
     }
     fn poll_log_replay(&mut self) -> (usize, Option<i64>) {
-        self.backend.poll_log_replay()
+        let (work, done) = self.backend.poll_log_replay();
+        if let Some(position) = done {
+            self.scan_log(position);
+        }
+        (work, done)
     }
     fn stop_log_replay(&mut self) {
         self.st.replaying = false;
@@ -327,6 +412,7 @@ impl<B: LogBackend> ElectionHost for HostView<'_, B> {
     }
     fn catchup_initiated(&mut self, now_ns: i64) {
         self.st.time_of_last_catchup_progress_ns = now_ns;
+        self.st.log_cursor = self.backend.append_position();
     }
     fn try_join_log_as_follower(
         &mut self,
@@ -336,11 +422,37 @@ impl<B: LogBackend> ElectionHost for HostView<'_, B> {
     ) -> FollowerJoin {
         self.backend.try_join_log_as_follower(log_session_id)
     }
-    fn catchup_poll(&mut self, limit_position: i64, now_ns: i64) -> Result<usize, String> {
+    fn catchup_poll(
+        &mut self,
+        transport: &mut dyn ConsensusTransport,
+        leader_member_id: i32,
+        leadership_term_id: i64,
+        limit_position: i64,
+        now_ns: i64,
+    ) -> Result<usize, String> {
         let before = self.backend.append_position();
-        let work = self.backend.poll_follower_log();
+        let fragments = self.backend.poll_follower_log();
+        let mut work = fragments;
         let after = self.backend.append_position();
-        if work == 0 && self.backend.is_follower_image_closed() {
+        // updateFollowerPosition with APPEND_POSITION_FLAG_CATCHUP.
+        let report_due = after > self.st.last_appended_position
+            || now_ns
+                >= self.st.time_of_last_log_update_ns + self.st.config.leader_heartbeat_interval_ns;
+        if report_due
+            && ConsensusPublisher.append_position(
+                transport,
+                leader_member_id,
+                leadership_term_id,
+                after,
+                self.st.member_id,
+                APPEND_POSITION_FLAG_CATCHUP,
+            )
+        {
+            self.st.last_appended_position = after;
+            self.st.time_of_last_log_update_ns = now_ns;
+            work += 1;
+        }
+        if fragments == 0 && self.backend.is_follower_image_closed() {
             return Err(format!(
                 "unexpected image close during catchup: position={after}"
             ));
@@ -349,6 +461,7 @@ impl<B: LogBackend> ElectionHost for HostView<'_, B> {
             self.st.time_of_last_catchup_progress_ns = now_ns;
         }
         let position = after.min(limit_position);
+        self.scan_log(position);
         if position > self.st.commit_position {
             self.st.commit_position = position;
         }
@@ -362,15 +475,17 @@ impl<B: LogBackend> ElectionHost for HostView<'_, B> {
         }
         Ok(work)
     }
-    fn is_catchup_near_live(&self, _position: i64) -> bool {
-        true
+    fn is_catchup_near_live(&self, position: i64) -> bool {
+        self.backend.append_position() >= position - CATCHUP_NEAR_LIVE_WINDOW
     }
     fn has_live_log_destination(&self) -> bool {
-        true
+        self.backend.has_live_destination()
     }
-    fn add_live_log_destination(&mut self) {}
+    fn add_live_log_destination(&mut self) {
+        self.backend.add_live_destination();
+    }
     fn has_catchup_log_destination(&self) -> bool {
-        false
+        self.backend.has_catchup_destination()
     }
     fn is_taking_snapshot(&self) -> bool {
         false
@@ -381,11 +496,12 @@ impl<B: LogBackend> ElectionHost for HostView<'_, B> {
     }
     fn track_catchup_completion(
         &mut self,
-        _member: &mut ClusterMember,
-        _transport: &mut dyn ConsensusTransport,
-        _leadership_term_id: i64,
-        _flags: u8,
+        member: &mut ClusterMember,
+        transport: &mut dyn ConsensusTransport,
+        leadership_term_id: i64,
+        flags: u8,
     ) {
+        track_catchup_completion(self.backend, member, transport, leadership_term_id, flags);
     }
     fn candidate_term_id(&self) -> i64 {
         self.backend.candidate_term_id()
@@ -454,6 +570,8 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
             replaying: false,
             last_appended_position: NULL_POSITION,
             time_of_last_catchup_progress_ns: now_ns,
+            log_cursor: committed,
+            replayed_term_events: Vec::new(),
         };
         let election = Election::new(
             config.election,
@@ -474,6 +592,7 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
             events: vec![ClusterEvent::ElectionStarted {
                 reason: "node startup".into(),
             }],
+            last_election_transitions: Vec::new(),
         }
     }
 
@@ -495,6 +614,11 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
     pub fn log_session_id(&self) -> i32 {
         self.st.log_session_id
     }
+    /// State transitions of the last completed election.
+    pub fn last_election_transitions(&self) -> &[(ElectionState, ElectionState, String)] {
+        &self.last_election_transitions
+    }
+
     /// The running election, if any.
     pub fn election(&self) -> Option<&Election> {
         self.election.as_ref()
@@ -564,6 +688,7 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
             f(&mut election, &mut io)
         };
         if election.state() == ElectionState::Closed {
+            self.last_election_transitions = std::mem::take(&mut election.transitions);
             self.election = None;
         } else {
             self.election = Some(election);
@@ -706,6 +831,32 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         work
     }
 
+    /// Leader: replays the log to a follower's catch-up endpoint (`onCatchupPosition`).
+    fn on_catchup_position(
+        &mut self,
+        leadership_term_id: i64,
+        log_position: i64,
+        follower_member_id: i32,
+        catchup_endpoint: &str,
+    ) {
+        let term = self
+            .election
+            .as_ref()
+            .map(|e| e.leadership_term_id())
+            .unwrap_or(self.st.leadership_term_id);
+        if leadership_term_id <= term && self.st.role == Role::Leader {
+            if let Some(f) = self.members.iter_mut().find(|m| m.id == follower_member_id) {
+                if f.catchup_replay_session_id == NULL_VALUE {
+                    f.catchup_replay_session_id = self.backend.start_catchup_replay(
+                        follower_member_id,
+                        log_position,
+                        catchup_endpoint,
+                    );
+                }
+            }
+        }
+    }
+
     /// Handles a consensus message (`ConsensusAdapter` dispatch).
     pub fn on_message(
         &mut self,
@@ -725,6 +876,29 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
                 if m.leadership_term_id >= self.st.leadership_term_id =>
             {
                 self.st.time_of_last_leader_update_ns = now_ns;
+            }
+            _ => {}
+        }
+        match message {
+            ConsensusMessage::CatchupPosition(m) => {
+                self.on_catchup_position(
+                    m.leadership_term_id,
+                    m.log_position,
+                    m.follower_member_id,
+                    &m.catchup_endpoint,
+                );
+                return;
+            }
+            ConsensusMessage::StopCatchup(m) => {
+                let current_term = m.leadership_term_id == self.st.leadership_term_id
+                    || self
+                        .election
+                        .as_ref()
+                        .is_some_and(|e| e.leadership_term_id() == m.leadership_term_id);
+                if current_term && m.follower_member_id == self.st.member_id {
+                    self.backend.remove_catchup_destination();
+                }
+                return;
             }
             _ => {}
         }
@@ -751,6 +925,13 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
                         f.leadership_term_id = m.log_leadership_term_id;
                         f.log_position = m.log_position;
                         f.time_of_last_append_position_ns = now_ns;
+                        // stopExistingCatchupReplay: a canvassing follower restarted its
+                        // election, so a catch-up replay to it is stale.
+                        if f.catchup_replay_session_id != NULL_VALUE {
+                            self.backend
+                                .stop_catchup_replay(f.id, f.catchup_replay_session_id);
+                            f.catchup_replay_session_id = NULL_VALUE;
+                        }
                     }
                     let term_base = self
                         .backend
@@ -825,6 +1006,13 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
                         f.leadership_term_id = m.leadership_term_id;
                         f.log_position = m.log_position;
                         f.time_of_last_append_position_ns = now_ns;
+                        track_catchup_completion(
+                            &mut self.backend,
+                            f,
+                            transport,
+                            m.leadership_term_id,
+                            m.flags,
+                        );
                     }
                     let quorum = quorum_position(&self.members, now_ns, timeout)
                         .min(self.backend.append_position());

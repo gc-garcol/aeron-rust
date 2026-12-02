@@ -117,6 +117,15 @@ pub enum FollowerJoin {
     Joined { join_position: i64 },
 }
 
+/// A NewLeadershipTermEvent read back from the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayedTermEvent {
+    pub leadership_term_id: i64,
+    pub log_position: i64,
+    pub timestamp: i64,
+    pub term_base_log_position: i64,
+}
+
 /// The recording log's view of a term (`RecordingLog.Entry` subset).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TermEntry {
@@ -191,9 +200,16 @@ pub trait ElectionHost {
         is_leader_startup: bool,
         now_ns: i64,
     ) -> FollowerJoin;
-    /// Polls the catch-up log; an error ends the election (`no catchup progress`, image
-    /// closed).
-    fn catchup_poll(&mut self, limit_position: i64, now_ns: i64) -> Result<usize, String>;
+    /// Polls the catch-up log and reports progress to the leader with the CATCHUP flag; an
+    /// error ends the election (`no catchup progress`, image closed).
+    fn catchup_poll(
+        &mut self,
+        transport: &mut dyn ConsensusTransport,
+        leader_member_id: i32,
+        leadership_term_id: i64,
+        limit_position: i64,
+        now_ns: i64,
+    ) -> Result<usize, String>;
     fn is_catchup_near_live(&self, position: i64) -> bool;
     fn has_live_log_destination(&self) -> bool;
     fn add_live_log_destination(&mut self);
@@ -225,6 +241,11 @@ pub trait ElectionHost {
         now_ns: i64,
     ) -> Result<(), String>;
     fn find_term_entry(&self, leadership_term_id: i64) -> Option<TermEntry>;
+    /// NewLeadershipTermEvents met in the log by replay or catch-up since the last call
+    /// (`ConsensusModuleAgent.onReplayNewLeadershipTermEvent`).
+    fn take_replayed_term_events(&mut self) -> Vec<ReplayedTermEvent> {
+        Vec::new()
+    }
     /// Uniform in `[0, 1)` for the nomination delay.
     fn random(&mut self) -> f64;
     /// Cluster time from nanoseconds (default unit milliseconds).
@@ -780,6 +801,19 @@ impl Election {
         Ok(())
     }
 
+    fn apply_replayed_term_events(&mut self, io: &mut ElectionIo<'_>) -> Result<(), ElectionError> {
+        for e in io.host.take_replayed_term_events() {
+            self.on_replay_new_leadership_term_event(
+                io,
+                e.leadership_term_id,
+                e.log_position,
+                e.timestamp,
+                e.term_base_log_position,
+            )?;
+        }
+        Ok(())
+    }
+
     fn on_truncate_log_entry(
         &mut self,
         io: &mut ElectionIo<'_>,
@@ -1106,6 +1140,7 @@ impl Election {
         } else {
             let (w, done) = io.host.poll_log_replay();
             work += w;
+            self.apply_replayed_term_events(io)?;
             if let Some(position) = done {
                 self.log_position = position;
                 self.stop_replay(io);
@@ -1185,10 +1220,18 @@ impl Election {
     }
 
     fn follower_catchup(&mut self, io: &mut ElectionIo<'_>, now_ns: i64) -> Step {
+        let leader_id = self.leader_member_id.expect("leader known");
         let mut work = io
             .host
-            .catchup_poll(self.notified_commit_position, now_ns)
+            .catchup_poll(
+                io.transport,
+                leader_id,
+                self.leadership_term_id,
+                self.notified_commit_position,
+                now_ns,
+            )
             .map_err(ElectionError)?;
+        self.apply_replayed_term_events(io)?;
         if !io.host.has_live_log_destination()
             && io.host.is_catchup_near_live(
                 self.catchup_join_position
