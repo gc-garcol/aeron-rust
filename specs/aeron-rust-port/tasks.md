@@ -351,12 +351,12 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - **Property 16: Replication byte equality**
     - **Validates: Requirements 21.5**
 
-- [ ] 18. Implement Phase 2 interop suite
+- [x] 18. Implement Phase 2 interop suite
   - [x] 18.1 Implement Phase 2 interop scenarios
     - Java `ArchiveTool verify` on a Rust archive directory; Rust client with Java Archive and Java client with Rust Archive performing record, list, replay, purge
     - _Requirements: 18.7, 20.6_
 
-  - [ ] 18.2 Add Phase 2 interop job to CI
+  - [x] 18.2 Add Phase 2 interop job to CI
     - _Requirements: 28.4, 28.5_
 
 - [ ] 19. Checkpoint - Phase 2 gate: ensure all tests and Phase 2 interop suite pass

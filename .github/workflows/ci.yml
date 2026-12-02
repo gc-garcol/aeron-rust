@@ -81,3 +81,39 @@ jobs:
             target/interop-logs/
             target/upstream/c-build.log
           if-no-files-found: warn
+
+  # Phase 2 interop suite (Req 18.7, 20.6, 28.4, 28.5): Java ArchiveTool on a Rust archive and
+  # Rust/Java archive clients against Java/Rust archives. Runs on main only, fails the build
+  # on any interop failure and always uploads the logs.
+  interop-phase2:
+    name: interop-phase2
+    if: github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Cache upstream Aeron
+        uses: actions/cache@v4
+        with:
+          path: target/upstream
+          key: upstream-${{ runner.os }}-${{ hashFiles('reference-version.toml') }}
+      - name: Phase 2 interop suite
+        run: |
+          set -o pipefail
+          mkdir -p target/interop-logs
+          cargo test -p aeron-interop --test phase2 -- --ignored --test-threads=1 2>&1 \
+            | tee target/interop-logs/rust-interop-phase2.log
+      - name: Upload interop logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: interop-phase2-logs
+          path: target/interop-logs/
+          if-no-files-found: warn
