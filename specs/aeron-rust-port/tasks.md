@@ -318,7 +318,7 @@ If any step fails, fix the cause and rerun the whole gate until it passes; do no
     - ListRecordings, ListRecordingsForUri, ListRecording in ascending id order; purge deletes segments and marks DELETED; truncate, get recording/stop position, create/delete segments
     - _Requirements: 18.3, 18.4, 20.4_
 
-  - [ ] 14.4 Implement replay
+  - [x] 14.4 Implement replay
     - Exclusive publication with session id from low 32 bits of replay session id; bounded and live-following replay; bounding limit counter; start position validation; stop replay
     - _Requirements: 19.1, 19.2, 19.3, 19.4, 19.5_
 

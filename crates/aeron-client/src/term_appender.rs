@@ -48,6 +48,9 @@ pub enum AppendError {
     /// Total vectored length overflowed.
     #[error("overflow of total message length")]
     LengthOverflow,
+    /// A block offered with `offer_block` is not valid at the publication position.
+    #[error("invalid block: {0}")]
+    InvalidBlock(&'static str),
 }
 
 /// Writes data frame headers from the log's default header
@@ -673,6 +676,34 @@ impl<'a> ExclusiveTermAppender<'a> {
             return None;
         }
         Some(term)
+    }
+
+    /// Appends a block of complete frames at the current tail (`appendBlock`): the first
+    /// frame's length is published last so readers see the block atomically. The caller has
+    /// checked that the block fits in the term and starts at the tail.
+    pub fn append_block(&mut self, block: &[u8]) -> AppendOutcome {
+        let offset = self.term_offset;
+        let resulting_offset = offset + block.len();
+        let term = self.p.log.term(self.active_partition_index);
+        let first_frame_length = i32::from_le_bytes(block[0..4].try_into().expect("4 bytes"));
+        term.put_bytes(offset + 4, &block[4..])
+            .expect("block within term");
+        frame_descriptor::frame_length_ordered(&term, offset, first_frame_length);
+        self.tail_counter_publish(resulting_offset);
+        self.term_offset = resulting_offset;
+        AppendOutcome::Position(self.term_begin_position + resulting_offset as i64)
+    }
+
+    /// Rotates to the next term when the current one is exactly full (`offerBlock`).
+    pub fn rotate_if_term_full(&mut self) {
+        if self.term_offset >= self.p.term_length {
+            self.rotate_term();
+        }
+    }
+
+    /// Term length of the log.
+    pub fn term_length(&self) -> usize {
+        self.p.term_length
     }
 
     /// Appends a single-frame message (`payload.len() <= max_payload_length`), the hot path of

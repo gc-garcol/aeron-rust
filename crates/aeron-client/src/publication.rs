@@ -462,6 +462,64 @@ impl ExclusivePublication {
         }
     }
 
+    /// Offers a block of complete, already framed DATA/PAD frames (`offerBlock`), as used by
+    /// archive replay. The first frame must be a DATA frame at the publication's current term
+    /// id and offset with its session and stream id, and the block must not cross the term.
+    pub fn offer_block(&mut self, block: &[u8]) -> Result<OfferResult, AppendError> {
+        use aeron_protocol::frame::{data, frame_type, FRAME_ALIGNMENT};
+        if self.inner.is_closed() {
+            return Ok(OfferResult::Closed);
+        }
+        self.appender.rotate_if_term_full();
+        let position = self.appender.position();
+        if position >= self.inner.limit() {
+            return Ok(self.inner.back_pressure_status(
+                position,
+                block.len(),
+                self.appender.max_possible_position(),
+            ));
+        }
+        if block.len() < data::HEADER_LENGTH || !block.len().is_multiple_of(FRAME_ALIGNMENT) {
+            return Err(AppendError::InvalidBlock("length is not frame aligned"));
+        }
+        let term_offset = self.appender.term_offset();
+        let term_id = self.appender.term_id();
+        if term_offset + block.len() > self.appender.term_length() {
+            return Err(AppendError::InvalidBlock(
+                "block crosses the end of the term",
+            ));
+        }
+        let i32_at = |o: usize| i32::from_le_bytes(block[o..o + 4].try_into().expect("4 bytes"));
+        if u16::from_le_bytes([block[6], block[7]]) != frame_type::DATA {
+            return Err(AppendError::InvalidBlock("first frame is not a DATA frame"));
+        }
+        if i32_at(data::TERM_OFFSET_FIELD_OFFSET) as usize != term_offset
+            || i32_at(data::TERM_ID_FIELD_OFFSET) != term_id
+        {
+            return Err(AppendError::InvalidBlock(
+                "first frame is not at the publication position",
+            ));
+        }
+        if i32_at(data::SESSION_ID_FIELD_OFFSET) != self.session_id()
+            || i32_at(data::STREAM_ID_FIELD_OFFSET) != self.stream_id()
+        {
+            return Err(AppendError::InvalidBlock(
+                "first frame session or stream id differs from the publication",
+            ));
+        }
+        Ok(OfferResult::from_append(self.appender.append_block(block)))
+    }
+
+    /// Publisher limit minus position: bytes that may be offered without back pressure.
+    pub fn available_window(&self) -> i64 {
+        self.inner.limit() - self.appender.position()
+    }
+
+    /// Position bits to shift of the log (log2 of the term length).
+    pub fn position_bits_to_shift(&self) -> u32 {
+        self.appender.term_length().trailing_zeros()
+    }
+
     /// Appends a padding frame of `length` bytes to move the stream position forward.
     #[inline]
     pub fn append_padding(&mut self, length: usize) -> Result<OfferResult, AppendError> {

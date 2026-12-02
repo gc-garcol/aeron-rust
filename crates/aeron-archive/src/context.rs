@@ -96,6 +96,10 @@ pub struct ArchiveContext {
     pub session_liveness_check_interval_ms: i64,
     pub file_io_max_length: usize,
     pub error_buffer_length: usize,
+    /// Maximum concurrent replays (`aeron.archive.max.concurrent.replays`).
+    pub max_concurrent_replays: usize,
+    /// Linger of replay publications in ns (`aeron.archive.replay.linger.timeout`).
+    pub replay_linger_timeout_ns: i64,
     /// Archive id; defaults to the archive's client id.
     pub archive_id: Option<i64>,
     pub authenticator_supplier: AuthenticatorSupplier,
@@ -134,6 +138,8 @@ impl ArchiveContext {
             session_liveness_check_interval_ms: SESSION_LIVENESS_CHECK_INTERVAL_DEFAULT_MS,
             file_io_max_length: FILE_IO_MAX_LENGTH_DEFAULT,
             error_buffer_length: ERROR_BUFFER_LENGTH_DEFAULT,
+            max_concurrent_replays: 20,
+            replay_linger_timeout_ns: 5_000_000_000,
             archive_id: None,
             authenticator_supplier: Arc::new(|| Box::new(NullAuthenticator)),
         }

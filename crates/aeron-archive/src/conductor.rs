@@ -16,14 +16,15 @@ use aeron_sbe::archive::{
 use crate::catalog::{Catalog, CatalogError, RecordingDescriptorEntry, NULL_VALUE};
 use crate::context::{ArchiveContext, Authenticator};
 use crate::control::{
-    ControlSession, ACTIVE_RECORDING, ACTIVE_SUBSCRIPTION, GENERIC_ERROR, INVALID_EXTENSION,
-    UNKNOWN_RECORDING, UNKNOWN_SUBSCRIPTION,
+    ControlSession, ACTIVE_RECORDING, ACTIVE_SUBSCRIPTION, EMPTY_RECORDING, GENERIC_ERROR,
+    INVALID_EXTENSION, INVALID_POSITION, MAX_REPLAYS, UNKNOWN_RECORDING, UNKNOWN_SUBSCRIPTION,
 };
 use crate::mark_file::ArchiveMarkFile;
 use crate::recording::{
     allocate_position_counter, strip_channel, RecordingSession, RecordingSubscription,
     RecordingTarget,
 };
+use crate::replay::{LimitValue, ReplayEvent, ReplayLimit, ReplayParams, ReplaySession};
 use crate::segment::{segment_length_for, RecordingWriter};
 
 /// Errors starting an archive.
@@ -53,6 +54,8 @@ pub struct ArchiveConductor {
     pub(crate) sessions: Vec<ControlSession>,
     pub(crate) recording_subscriptions: Vec<RecordingSubscription>,
     pub(crate) recording_sessions: Vec<RecordingSession>,
+    pub(crate) replay_sessions: Vec<ReplaySession>,
+    replay_id: i64,
     authenticator: Box<dyn Authenticator>,
     clock: SystemEpochClock,
     mark_deadline_ms: i64,
@@ -124,6 +127,8 @@ impl ArchiveConductor {
             sessions: Vec::new(),
             recording_subscriptions: Vec::new(),
             recording_sessions: Vec::new(),
+            replay_sessions: Vec::new(),
+            replay_id: 1,
             authenticator,
             clock,
             mark_deadline_ms: now_ms + 1_000,
@@ -442,9 +447,11 @@ impl ArchiveConductor {
         Some(descriptor)
     }
 
-    /// `true` while a replay reads `recording_id` (replays are added by a later task).
-    pub(crate) fn is_replaying(&self, _recording_id: i64) -> bool {
-        false
+    /// `true` while a replay reads `recording_id`.
+    pub(crate) fn is_replaying(&self, recording_id: i64) -> bool {
+        self.replay_sessions
+            .iter()
+            .any(|r| r.recording_id == recording_id && !r.is_done())
     }
 
     /// Catalog, segment, replay and replication requests.
@@ -667,16 +674,341 @@ impl ArchiveConductor {
         }
     }
 
-    /// Replay and replication requests (later tasks).
+    /// Replay requests; replication is added by a later task.
     fn on_replay_operation(&mut self, message: Message) {
         let (control_session_id, correlation_id) = request_ids(&message);
-        self.with_session(control_session_id, |s| {
-            s.send_error(
+        match message {
+            Message::ReplayRequest(m) => self.on_start_replay(ReplayRequestArgs {
+                control_session_id,
                 correlation_id,
+                recording_id: m.recording_id,
+                position: m.position,
+                length: m.length,
+                limit_counter_id: None,
+                file_io_max_length: m.file_io_max_length,
+                replay_stream_id: m.replay_stream_id,
+                replay_channel: m.replay_channel,
+            }),
+            Message::BoundedReplayRequest(m) => self.on_start_replay(ReplayRequestArgs {
+                control_session_id,
+                correlation_id,
+                recording_id: m.recording_id,
+                position: m.position,
+                length: m.length,
+                limit_counter_id: Some(m.limit_counter_id),
+                file_io_max_length: m.file_io_max_length,
+                replay_stream_id: m.replay_stream_id,
+                replay_channel: m.replay_channel,
+            }),
+            Message::StopReplayRequest(m) => {
+                // Upstream answers OK whether or not the replay exists.
+                for r in &mut self.replay_sessions {
+                    if r.replay_session_id == m.replay_session_id {
+                        r.abort();
+                    }
+                }
+                self.with_session(control_session_id, |s| s.send_ok(correlation_id, 0));
+            }
+            Message::StopAllReplaysRequest(m) => {
+                for r in &mut self.replay_sessions {
+                    if m.recording_id == NULL_VALUE || r.recording_id == m.recording_id {
+                        r.abort();
+                    }
+                }
+                self.with_session(control_session_id, |s| s.send_ok(correlation_id, 0));
+            }
+            other => self.with_session(control_session_id, |s| {
+                s.send_error(
+                    correlation_id,
+                    GENERIC_ERROR,
+                    &format!("unsupported request templateId={}", other.template_id()),
+                )
+            }),
+        }
+    }
+
+    /// Validates a replay request and starts a replay session (`startReplay`, Req 19.1-19.4).
+    fn on_start_replay(&mut self, a: ReplayRequestArgs) {
+        let (cs, corr) = (a.control_session_id, a.correlation_id);
+        let error = |this: &mut Self, code: i64, message: String| {
+            this.with_session(cs, |s| s.send_error(corr, code, &message));
+        };
+        let active = self.replay_sessions.iter().filter(|r| !r.is_done()).count();
+        if active >= self.ctx.max_concurrent_replays {
+            return error(
+                self,
+                MAX_REPLAYS,
+                format!(
+                    "max concurrent replays reached {}",
+                    self.ctx.max_concurrent_replays
+                ),
+            );
+        }
+        let d = match self.catalog.descriptor(a.recording_id) {
+            Ok(d) => d,
+            Err(_) => {
+                return error(
+                    self,
+                    UNKNOWN_RECORDING,
+                    format!("unknown recording id: {}", a.recording_id),
+                )
+            }
+        };
+        // Limit: the bounding counter, else the live recording position.
+        let limit = match a.limit_counter_id {
+            Some(counter_id) => {
+                let reader = self.aeron.counters_reader();
+                match reader.counter_registration_id(counter_id) {
+                    Ok(registration_id)
+                        if reader.counter_state(counter_id).ok()
+                            == Some(aeron_agrona::counters::RECORD_ALLOCATED) =>
+                    {
+                        ReplayLimit::Counter {
+                            counter_id,
+                            registration_id,
+                        }
+                    }
+                    _ => {
+                        return error(
+                            self,
+                            GENERIC_ERROR,
+                            format!("unable to create replay limit counter id= {counter_id}"),
+                        )
+                    }
+                }
+            }
+            None if self.active_position(d.recording_id).is_some() => {
+                ReplayLimit::Recording(d.recording_id)
+            }
+            None => ReplayLimit::Stopped,
+        };
+        let limit_position = self.limit_value(limit).map(|l| l.position);
+
+        let mut replay_position = d.start_position;
+        if a.position != NULL_VALUE {
+            if a.position & 31 != 0 {
+                return error(
+                    self,
+                    GENERIC_ERROR,
+                    format!(
+                        "requested replay start position={} is not a multiple of FRAME_ALIGNMENT (32) for recording {}",
+                        a.position, d.recording_id
+                    ),
+                );
+            }
+            if a.position < d.start_position {
+                return error(
+                    self,
+                    INVALID_POSITION,
+                    format!(
+                        "requested replay start position={} is less than recording start position={} for recording {}",
+                        a.position, d.start_position, d.recording_id
+                    ),
+                );
+            }
+            if d.stop_position != NULL_VALUE && a.position >= d.stop_position {
+                return error(
+                    self,
+                    INVALID_POSITION,
+                    format!(
+                        "requested replay start position={} must be less than the limit position={} for recording {}",
+                        a.position, d.stop_position, d.recording_id
+                    ),
+                );
+            }
+            replay_position = a.position;
+        }
+        let mut buffer_length = self.ctx.file_io_max_length;
+        if a.file_io_max_length > 0 {
+            if (a.file_io_max_length as i64) < d.mtu_length as i64 {
+                return error(
+                    self,
+                    GENERIC_ERROR,
+                    format!(
+                        "fileIoMaxLength={} < mtuLength={}",
+                        a.file_io_max_length, d.mtu_length
+                    ),
+                );
+            }
+            buffer_length = buffer_length.min(a.file_io_max_length as usize);
+        }
+        if buffer_length < d.mtu_length as usize {
+            return error(
+                self,
                 GENERIC_ERROR,
-                &format!("unsupported request templateId={}", message.template_id()),
-            )
-        });
+                format!(
+                    "replayBufferCapacity={buffer_length} < mtuLength={}",
+                    d.mtu_length
+                ),
+            );
+        }
+
+        let (stop_position, max_length) = match limit_position {
+            Some(limit_position) => {
+                if replay_position > limit_position {
+                    return error(
+                        self,
+                        INVALID_POSITION,
+                        format!(
+                            "requested replay start position={replay_position} must be less than the limit position={limit_position} for recording {}",
+                            d.recording_id
+                        ),
+                    );
+                }
+                (limit_position, i64::MAX - replay_position)
+            }
+            None => (d.stop_position, d.stop_position - replay_position),
+        };
+        let replay_length = match a.length {
+            REPLAY_ALL_AND_FOLLOW => max_length,
+            REPLAY_ALL_AND_STOP => {
+                let length = stop_position - replay_position;
+                if length == 0 {
+                    return error(
+                        self,
+                        EMPTY_RECORDING,
+                        format!(
+                            "when replaying and stopping the replay length must be non-zero, recordingId={}",
+                            d.recording_id
+                        ),
+                    );
+                }
+                length
+            }
+            length => length.min(max_length),
+        };
+        if replay_length < 0 {
+            return error(
+                self,
+                GENERIC_ERROR,
+                format!(
+                    "replay length must be positive: replayLength={replay_length}, length={}, stopPosition={stop_position}, replayPosition={replay_position} for recording {}",
+                    a.length, d.recording_id
+                ),
+            );
+        }
+
+        let channel = match replay_channel(
+            &a.replay_channel,
+            replay_position,
+            d.initial_term_id,
+            d.term_buffer_length,
+            d.mtu_length,
+            self.ctx.replay_linger_timeout_ns,
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                return error(
+                    self,
+                    GENERIC_ERROR,
+                    format!("failed to process replayChannel - {e}"),
+                )
+            }
+        };
+        let publication = match self
+            .aeron
+            .add_exclusive_publication(&channel, a.replay_stream_id)
+        {
+            Ok(p) => p,
+            Err(e) => {
+                return error(
+                    self,
+                    GENERIC_ERROR,
+                    format!("failed to create replay publication - {e}"),
+                )
+            }
+        };
+        let replay_session_id = (self.replay_id << 32) | (publication.session_id() as u32 as i64);
+        self.replay_id += 1;
+        let params = ReplayParams {
+            replay_session_id,
+            control_session_id: cs,
+            correlation_id: corr,
+            recording_id: d.recording_id,
+            replay_position,
+            replay_length,
+            start_position: d.start_position,
+            stop_position,
+            segment_length: d.segment_file_length as usize,
+            term_length: d.term_buffer_length as usize,
+            stream_id: d.stream_id,
+            buffer_length,
+            limit,
+            connect_deadline_ms: self.now_ms() + self.ctx.connect_timeout_ms,
+        };
+        self.replay_sessions.push(ReplaySession::new(
+            params,
+            publication,
+            &self.ctx.archive_dir,
+        ));
+    }
+
+    /// Current value of a replay limit (`None` for a stopped recording).
+    fn limit_value(&self, limit: ReplayLimit) -> Option<LimitValue> {
+        match limit {
+            ReplayLimit::Stopped => None,
+            ReplayLimit::Recording(recording_id) => {
+                Some(match self.active_position(recording_id) {
+                    Some(position) => LimitValue {
+                        position,
+                        is_final: false,
+                    },
+                    None => LimitValue {
+                        position: self
+                            .catalog
+                            .descriptor(recording_id)
+                            .map(|d| d.stop_position)
+                            .unwrap_or(NULL_VALUE),
+                        is_final: true,
+                    },
+                })
+            }
+            ReplayLimit::Counter {
+                counter_id,
+                registration_id,
+            } => {
+                let reader = self.aeron.counters_reader();
+                let alive = reader.counter_registration_id(counter_id).ok()
+                    == Some(registration_id)
+                    && reader.counter_state(counter_id).ok()
+                        == Some(aeron_agrona::counters::RECORD_ALLOCATED);
+                Some(LimitValue {
+                    position: if alive {
+                        reader.counter_value(counter_id).unwrap_or(NULL_VALUE)
+                    } else {
+                        NULL_VALUE
+                    },
+                    is_final: !alive,
+                })
+            }
+        }
+    }
+
+    /// Runs replay sessions and reports their start and errors (Req 19.1-19.5).
+    fn do_replays(&mut self, now_ms: i64) -> usize {
+        let mut work = 0;
+        let mut index = 0;
+        while index < self.replay_sessions.len() {
+            let limit = self.limit_value(self.replay_sessions[index].limit);
+            let (w, event) = self.replay_sessions[index].do_work(now_ms, limit);
+            work += w;
+            let r = &self.replay_sessions[index];
+            let (cs, corr, id) = (r.control_session_id, r.correlation_id, r.replay_session_id);
+            if event == Some(ReplayEvent::Started) {
+                self.with_session(cs, |s| s.send_ok(corr, id));
+            }
+            if self.replay_sessions[index].is_done() {
+                let mut r = self.replay_sessions.remove(index);
+                if let Some((code, message)) = r.error.take() {
+                    self.with_session(cs, |s| s.send_error(corr, code, &message));
+                }
+                r.close();
+                work += 1;
+                continue;
+            }
+            index += 1;
+        }
+        work
     }
 
     fn position_response(
@@ -1134,6 +1466,7 @@ impl ArchiveConductor {
         let mut work = self.poll_control();
         work += self.check_new_images(now_ms);
         work += self.do_recordings(now_ms);
+        work += self.do_replays(now_ms);
         work += self.do_sessions(now_ms);
         if now_ms >= self.mark_deadline_ms {
             self.mark_deadline_ms = now_ms + 1_000;
@@ -1151,6 +1484,10 @@ impl ArchiveConductor {
             self.finish_session(session, now_ms);
         }
         self.recording_subscriptions.clear();
+        for replay in &mut self.replay_sessions {
+            replay.close();
+        }
+        self.replay_sessions.clear();
         for session in &mut self.sessions {
             session.abort("archive closed");
             session.close();
@@ -1159,6 +1496,51 @@ impl ArchiveConductor {
         let _ = self.catalog.sync();
         let _ = self.mark_file.signal_terminated();
     }
+}
+
+/// `AeronArchive.REPLAY_ALL_AND_FOLLOW` (`NULL_LENGTH`).
+const REPLAY_ALL_AND_FOLLOW: i64 = NULL_VALUE;
+/// `AeronArchive.REPLAY_ALL_AND_STOP`.
+const REPLAY_ALL_AND_STOP: i64 = -2;
+
+/// Fields shared by ReplayRequest and BoundedReplayRequest.
+struct ReplayRequestArgs {
+    control_session_id: i64,
+    correlation_id: i64,
+    recording_id: i64,
+    position: i64,
+    length: i64,
+    limit_counter_id: Option<i32>,
+    file_io_max_length: i32,
+    replay_stream_id: i32,
+    replay_channel: String,
+}
+
+/// The replay publication channel: the request channel with the recording's initial
+/// position, term length and MTU (`strippedChannelBuilder(...).initialPosition(...)`), and the
+/// replay linger unless the request sets one.
+pub(crate) fn replay_channel(
+    channel: &str,
+    position: i64,
+    initial_term_id: i32,
+    term_length: i32,
+    mtu_length: i32,
+    linger_ns: i64,
+) -> Result<String, aeron_protocol::UriError> {
+    use aeron_protocol::uri::param;
+    let mut uri = ChannelUri::parse(channel)?;
+    let bits = term_length.trailing_zeros();
+    let term_id = initial_term_id.wrapping_add((position >> bits) as i32);
+    let term_offset = position & (term_length as i64 - 1);
+    uri.put(param::INITIAL_TERM_ID, initial_term_id.to_string());
+    uri.put(param::TERM_ID, term_id.to_string());
+    uri.put(param::TERM_OFFSET, term_offset.to_string());
+    uri.put(param::TERM_LENGTH, term_length.to_string());
+    uri.put(param::MTU_LENGTH, mtu_length.to_string());
+    if !uri.contains_key(param::LINGER) {
+        uri.put(param::LINGER, linger_ns.to_string());
+    }
+    Ok(uri.to_string())
 }
 
 /// Control session and correlation ids of a request.

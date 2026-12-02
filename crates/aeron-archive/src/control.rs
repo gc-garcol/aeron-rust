@@ -43,6 +43,10 @@ pub const MAX_RECORDINGS: i64 = 8;
 pub const INVALID_EXTENSION: i64 = 9;
 /// `ArchiveException.UNKNOWN_REPLICATION`.
 pub const UNKNOWN_REPLICATION: i64 = 12;
+/// `ArchiveException.EMPTY_RECORDING`.
+pub const EMPTY_RECORDING: i64 = 15;
+/// `ArchiveException.INVALID_POSITION`.
+pub const INVALID_POSITION: i64 = 16;
 
 /// Session state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
