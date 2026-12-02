@@ -259,13 +259,34 @@ impl<'a> AeronArchive<'a> {
             }
             thread::sleep(Duration::from_millis(1));
         }
+        // A wildcard response port (`endpoint=host:0`) is announced with the bound port.
+        let response_channel = match wildcard_endpoint_host(&ctx.control_response_channel) {
+            Some(host) => loop {
+                if let Some(resolved) = archive.response.resolved_endpoint() {
+                    let port = resolved.rsplit(':').next().unwrap_or("0").to_string();
+                    break ctx.control_response_channel.replacen(
+                        &format!("endpoint={host}:0"),
+                        &format!("endpoint={host}:{port}"),
+                        1,
+                    );
+                }
+                if Instant::now() >= deadline {
+                    return Err(ArchiveClientError::Timeout(format!(
+                        "archive connect timeout: response channel not bound: {}",
+                        ctx.control_response_channel
+                    )));
+                }
+                thread::sleep(Duration::from_millis(1));
+            },
+            None => ctx.control_response_channel.clone(),
+        };
         let correlation_id = aeron.next_correlation_id();
         archive.offer(
             &Message::AuthConnectRequest(AuthConnectRequest {
                 correlation_id,
                 response_stream_id: ctx.control_response_stream_id,
                 version: PROTOCOL_SEMANTIC_VERSION,
-                response_channel: ctx.control_response_channel.clone(),
+                response_channel,
                 encoded_credentials: ctx.credentials_supplier.encoded_credentials(),
                 client_info: ctx.client_info.clone(),
             }),
@@ -1042,6 +1063,16 @@ impl Drop for AeronArchive<'_> {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// The host of `endpoint=<host>:0` in a channel, if its port is a wildcard.
+fn wildcard_endpoint_host(channel: &str) -> Option<String> {
+    let params = channel.split_once('?')?.1;
+    params
+        .split('|')
+        .find_map(|p| p.strip_prefix("endpoint="))
+        .and_then(|e| e.strip_suffix(":0"))
+        .map(str::to_string)
 }
 
 fn boolean(value: bool) -> BooleanType {

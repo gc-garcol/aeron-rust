@@ -54,3 +54,26 @@ fn connects_and_maps_error_responses() {
         Err(ArchiveClientError::Closed)
     ));
 }
+
+#[test]
+fn connects_over_udp_with_a_wildcard_response_port() {
+    let env = Env::new("connect-udp");
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let control_channel = format!("aeron:udp?endpoint=localhost:{port}");
+    let mut ctx = env.archive_context();
+    ctx.control_channel = Some(control_channel.clone());
+    let archive = aeron_archive::Archive::launch(ctx).unwrap();
+    let aeron = env.client();
+    let ctx = ArchiveClientContext {
+        control_request_channel: control_channel,
+        control_response_channel: "aeron:udp?endpoint=localhost:0".into(),
+        ..Default::default()
+    };
+    let mut client = AeronArchive::connect(&aeron, ctx).unwrap();
+    assert_eq!(client.archive_id(), archive.archive_id());
+    assert_eq!(client.list_recordings(0, 1, |_| {}).unwrap(), 0);
+}
