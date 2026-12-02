@@ -10,6 +10,7 @@ use aeron_sbe::cluster::CloseReason;
 
 use crate::domain::{Command, Effect, RfqEngine};
 use crate::protocol::Message;
+use crate::snapshot;
 
 /// The RFQ business logic hosted by a cluster member.
 #[derive(Debug, Default)]
@@ -85,7 +86,16 @@ impl RfqService {
 }
 
 impl ClusteredService for RfqService {
-    fn on_start(&mut self, _cluster: &mut dyn Cluster, _snapshot: Option<&[u8]>) {}
+    /// Restores from the service's snapshot bytes, if any. Running with partial state would break
+    /// replication, so malformed bytes stop the service (Req 15.3).
+    fn on_start(&mut self, _cluster: &mut dyn Cluster, snapshot: Option<&[u8]>) {
+        if let Some(bytes) = snapshot {
+            match snapshot::decode(bytes) {
+                Ok(engine) => self.engine = engine,
+                Err(e) => panic!("rfq snapshot invalid: {e}"),
+            }
+        }
+    }
 
     fn on_session_open(&mut self, _cluster: &mut dyn Cluster, _session: &ClientSession, _t: i64) {}
 
@@ -128,7 +138,7 @@ impl ClusteredService for RfqService {
     }
 
     fn on_take_snapshot(&mut self, _cluster: &mut dyn Cluster) -> Vec<u8> {
-        Vec::new()
+        snapshot::encode(&self.engine)
     }
 
     fn on_role_change(&mut self, role: Role) {

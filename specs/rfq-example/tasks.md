@@ -118,7 +118,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
     - **Property 17: Unsupported input is inert**
     - **Property 18: Session lifecycle does not touch RFQs**
     - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.7, 14.4_
-  - [ ] 5.2 Implement snapshot encode/decode and service restore
+  - [x] 5.2 Implement snapshot encode/decode and service restore
     - `snapshot::{encode, decode, SnapshotError}` per the Data Models layout; `on_take_snapshot`; `on_start` restores
       or panics with `rfq snapshot invalid: ...`
     - Unit tests: empty engine, engine with every RFQ state, each `SnapshotError` path
