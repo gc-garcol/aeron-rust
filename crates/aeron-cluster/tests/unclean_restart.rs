@@ -405,3 +405,50 @@ fn fresh_cluster_delivers_ingress_to_every_member() {
     cluster.stop_all();
     assert!(cluster.force_log_recordings_unstopped() >= 3);
 }
+
+/// The errors the RFQ example reported when restarted after its members were killed.
+const REPORTED_ERRORS: [&str; 2] = [
+    "log recording did not start",
+    "cannot replicate to active recording",
+];
+
+#[test]
+fn cluster_recovers_after_unclean_shutdown() {
+    let _serial = serial();
+    let env = Env::new("restart");
+    let mut cluster = TestCluster::start(&env);
+    cluster.await_leader();
+    let aeron = env.aeron();
+    let (k, m) = (50, 30);
+    let before: Vec<Vec<u8>> = (0..k).map(message).collect();
+    {
+        let mut client = connect(&aeron, &cluster);
+        send(&mut client, 0..k);
+        cluster.await_received(&before, 3);
+        client.close();
+    }
+
+    // Every member is killed: its log recording is left without a stop position.
+    cluster.stop_all();
+    assert!(cluster.force_log_recordings_unstopped() >= 3);
+    for id in 0..3 {
+        cluster.launch(id, false);
+    }
+    cluster.await_leader();
+    // Every service replays the log it had.
+    cluster.await_received(&before, 3);
+
+    // The cluster takes new messages: they are committed and delivered on a majority.
+    let mut client = connect(&aeron, &cluster);
+    send(&mut client, k..k + m);
+    let all: Vec<Vec<u8>> = (0..k + m).map(message).collect();
+    cluster.await_received(&all, 2);
+    client.close();
+
+    let reported: Vec<String> = cluster
+        .errors()
+        .into_iter()
+        .filter(|e| REPORTED_ERRORS.iter().any(|r| e.contains(r)))
+        .collect();
+    assert!(reported.is_empty(), "{reported:?}\n{}", cluster.describe());
+}
