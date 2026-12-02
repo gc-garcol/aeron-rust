@@ -1,16 +1,20 @@
 //! Archive start after an unclean shutdown: recordings left without a stop position are
-//! repaired before any control request is served (archive-unclean-stop-recovery, Req 1, 3).
+//! repaired before any control request is served, and can then be replayed, extended and
+//! replicated into (archive-unclean-stop-recovery, Req 1-3).
 
 mod common;
 
+use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
 use aeron_archive::segment::list_segments;
 use aeron_archive::{Archive, Catalog};
 use aeron_client::{Aeron, ExclusivePublication, FragmentAssembler, Header, Subscription};
+use aeron_protocol::frame::frame_type;
 use aeron_sbe::archive::{
-    BooleanType, ControlResponseCode, ListRecordingRequest, Message, RecordingDescriptor,
-    RecordingSignal, ReplayRequest, SourceLocation, StartRecordingRequest2, StopPositionRequest,
+    BooleanType, ControlResponse, ControlResponseCode, ExtendRecordingRequest2,
+    ListRecordingRequest, Message, RecordingDescriptor, RecordingSignal, RecordingSignalEvent,
+    ReplayRequest, ReplicateRequest2, SourceLocation, StartRecordingRequest2, StopPositionRequest,
 };
 use common::{force_unstopped, wait, Env, RawClient};
 
@@ -212,4 +216,195 @@ fn launch_fails_when_a_segment_cannot_be_read() {
     };
     assert!(err.contains(&format!("recording {recording_id}")), "{err}");
     assert!(err.contains(&path.display().to_string()), "{err}");
+}
+
+#[test]
+fn repaired_recording_can_be_extended() {
+    let env = Env::new("unclean-extend");
+    let aeron = env.client();
+    let count = 40;
+    let (recording_id, clean_stop) = {
+        let _archive = env.archive();
+        let mut client = connect(&aeron, 20);
+        record(&aeron, &mut client, count)
+    };
+    force_unstopped(&env.archive_dir, &[recording_id]);
+
+    let _archive = env.archive();
+    let mut client = connect(&aeron, 21);
+    let descriptor = list(&mut client, recording_id);
+    assert_eq!(descriptor.stop_position, clean_stop);
+    let r = client.call(|s, c| {
+        Message::ExtendRecordingRequest2(ExtendRecordingRequest2 {
+            control_session_id: s,
+            correlation_id: c,
+            recording_id,
+            stream_id: STREAM,
+            source_location: SourceLocation::Local,
+            auto_stop: BooleanType::True,
+            channel: CHANNEL.into(),
+        })
+    });
+    assert_eq!(r.code, ControlResponseCode::Ok, "{r:?}");
+
+    // Continue the stream from the recovered stop position.
+    let initial_term_id = descriptor.initial_term_id;
+    let channel = format!(
+        "{CHANNEL}|term-length=64k|init-term-id={initial_term_id}|term-id={}|term-offset={}|session-id={}",
+        initial_term_id + (clean_stop >> 16) as i32,
+        clean_stop & 0xFFFF,
+        descriptor.session_id + 1
+    );
+    let mut publication = aeron.add_exclusive_publication(&channel, STREAM).unwrap();
+    assert_eq!(
+        client
+            .signal(recording_id, RecordingSignal::Extend)
+            .position,
+        clean_stop
+    );
+    let new_stop = publish(&mut publication, count..count + 30);
+    drop(publication);
+    assert_eq!(
+        client.signal(recording_id, RecordingSignal::Stop).position,
+        new_stop
+    );
+
+    let expected: Vec<Vec<u8>> = (0..count + 30).map(message).collect();
+    assert_eq!(
+        replay_all(&aeron, &mut client, recording_id, count + 30),
+        expected
+    );
+}
+
+fn free_port() -> u16 {
+    UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn replicate(
+    client: &mut RawClient,
+    src_control_channel: &str,
+    src_recording_id: i64,
+    dst_recording_id: i64,
+    stop_position: i64,
+) -> ControlResponse {
+    client.call(|s, c| {
+        Message::ReplicateRequest2(ReplicateRequest2 {
+            control_session_id: s,
+            correlation_id: c,
+            src_recording_id,
+            dst_recording_id,
+            stop_position,
+            channel_tag_id: -1,
+            subscription_tag_id: -1,
+            src_control_stream_id: 10,
+            file_io_max_length: -1,
+            replication_session_id: -1,
+            src_control_channel: src_control_channel.into(),
+            live_destination: String::new(),
+            replication_channel: String::new(),
+            encoded_credentials: Vec::new(),
+            src_response_channel: String::new(),
+        })
+    })
+}
+
+fn signal_for(
+    client: &mut RawClient,
+    replication_id: i64,
+    signal: RecordingSignal,
+) -> RecordingSignalEvent {
+    match client.expect(|m| {
+        matches!(m, Message::RecordingSignalEvent(e) if e.correlation_id == replication_id && e.signal == signal)
+    }) {
+        Message::RecordingSignalEvent(e) => e,
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn repaired_recording_can_be_replicated_into() {
+    // Source archive with a UDP control channel and a stopped recording.
+    let src = Env::new("unclean-repl-src");
+    let mut src_ctx = src.archive_context();
+    let src_control = format!("aeron:udp?endpoint=localhost:{}", free_port());
+    src_ctx.control_channel = Some(src_control.clone());
+    let _src_archive = Archive::launch(src_ctx).unwrap();
+    let src_aeron = src.client();
+    let mut src_client = connect(&src_aeron, 20);
+    let count = 60;
+    let (src_id, src_stop) = record(&src_aeron, &mut src_client, count);
+
+    // The destination replicates part of it, then is stopped uncleanly.
+    let dst = Env::new("unclean-repl-dst");
+    let dst_aeron = dst.client();
+    let (dst_id, partial) = {
+        let _archive = dst.archive();
+        let mut client = connect(&dst_aeron, 20);
+        let half = list(&mut src_client, src_id).start_position + src_stop / 2;
+        let half = half - half % 32;
+        let ok = replicate(&mut client, &src_control, src_id, -1, half);
+        assert_eq!(ok.code, ControlResponseCode::Ok, "{ok:?}");
+        let id = signal_for(&mut client, ok.relevant_id, RecordingSignal::Replicate).recording_id;
+        signal_for(&mut client, ok.relevant_id, RecordingSignal::ReplicateEnd);
+        let stopped = signal_for(&mut client, ok.relevant_id, RecordingSignal::Stop);
+        (id, stopped.position)
+    };
+    force_unstopped(&dst.archive_dir, &[dst_id]);
+
+    let _archive = dst.archive();
+    let mut client = connect(&dst_aeron, 21);
+    assert_eq!(stop_position(&mut client, dst_id), partial);
+    let ok = replicate(&mut client, &src_control, src_id, dst_id, -1);
+    assert_eq!(ok.code, ControlResponseCode::Ok, "{ok:?}");
+    let sync = signal_for(&mut client, ok.relevant_id, RecordingSignal::Sync);
+    assert_eq!(sync.position, src_stop);
+    signal_for(&mut client, ok.relevant_id, RecordingSignal::ReplicateEnd);
+    assert_eq!(stop_position(&mut client, dst_id), src_stop);
+
+    let expected: Vec<Vec<u8>> = (0..count).map(message).collect();
+    assert_eq!(replay_all(&dst_aeron, &mut client, dst_id, count), expected);
+}
+
+#[test]
+fn torn_fragment_is_excluded_from_replay_and_zeroed() {
+    const PAGE: usize = 4096;
+    let env = Env::new("unclean-torn");
+    let aeron = env.client();
+    let count = 20;
+    let (recording_id, clean_stop) = {
+        let _archive = env.archive();
+        let mut client = connect(&aeron, 20);
+        record(&aeron, &mut client, count)
+    };
+    force_unstopped(&env.archive_dir, &[recording_id]);
+
+    // A fragment after the last complete frame: only its first page reached the disk.
+    let (base, path) = list_segments(&env.archive_dir, recording_id)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let offset = (clean_stop - base) as usize;
+    let first_page_end = (offset / PAGE + 1) * PAGE;
+    let length = first_page_end - offset + PAGE;
+    let mut bytes = std::fs::read(&path).unwrap();
+    assert!(offset + length <= bytes.len());
+    bytes[offset..first_page_end].fill(0x5A);
+    bytes[offset..offset + 4].copy_from_slice(&(length as i32).to_le_bytes());
+    bytes[offset + 6..offset + 8].copy_from_slice(&frame_type::DATA.to_le_bytes());
+    std::fs::write(&path, &bytes).unwrap();
+
+    let _archive = env.archive();
+    let mut client = connect(&aeron, 21);
+    assert_eq!(stop_position(&mut client, recording_id), clean_stop);
+    let expected: Vec<Vec<u8>> = (0..count).map(message).collect();
+    assert_eq!(
+        replay_all(&aeron, &mut client, recording_id, count),
+        expected
+    );
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes[offset..offset + length].iter().all(|b| *b == 0));
 }
