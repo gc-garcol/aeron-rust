@@ -88,7 +88,7 @@ code, tests, tick and README progress together (`rfq-example <id>: <title>`, Req
       negotiation; regression tests for D3 (alternating counters), D4 (own-price reject refused), D5 (own counter
       cannot be accepted)
     - _Requirements: 7.4, 8.1, 8.2, 8.3, 9.1, 9.2, 9.3, 10.1, 10.2, 10.3, 10.4_
-  - [ ] 3.5 Implement expiry and the disable-instrument cascade
+  - [x] 3.5 Implement expiry and the disable-instrument cascade
     - `on_timer` per Req 12.1-12.3; CancelTimer on ACCEPTED/REJECTED/CANCELED; disable cancels live RFQs (D2)
     - Unit tests: expiry from CREATED/QUOTED/COUNTERED, timer on terminal RFQ, unknown timer id, cancel-timer on each
       terminal path, disable cascade order, re-disable and enable cancel nothing

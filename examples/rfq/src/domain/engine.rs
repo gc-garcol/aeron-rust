@@ -10,7 +10,7 @@ use crate::protocol::{
     CreateRfqResult, InstrumentEntry, InstrumentsList, ListInstrumentsCommand, Message,
     QuoteRfqCommand, QuoteRfqConfirmEvent, QuoteRfqResult, RejectRfqCommand, RejectRfqConfirmEvent,
     RejectRfqResult, RequestResult, RfqAcceptedEvent, RfqCanceledEvent, RfqCounteredEvent,
-    RfqCreatedEvent, RfqQuotedEvent, RfqRejectedEvent, SetInstrumentEnabledFlag,
+    RfqCreatedEvent, RfqExpiredEvent, RfqQuotedEvent, RfqRejectedEvent, SetInstrumentEnabledFlag,
     SetInstrumentEnabledFlagResult,
 };
 
@@ -470,7 +470,7 @@ impl RfqEngine {
     fn set_instrument_enabled(&mut self, c: SetInstrumentEnabledFlag) -> Vec<Effect> {
         let enabled = c.enabled == BooleanType::True;
         let found = self.instruments.set_enabled(&c.cusip, enabled);
-        vec![Effect::Reply(
+        let mut effects = vec![Effect::Reply(
             SetInstrumentEnabledFlagResult {
                 correlation: c.correlation,
                 result: if found {
@@ -478,6 +478,39 @@ impl RfqEngine {
                 } else {
                     RequestResult::Error
                 },
+            }
+            .into(),
+        )];
+        if found && !enabled {
+            // Req 5.4 (D2): disabling an instrument cancels its live RFQs, in id order.
+            for rfq in self.rfqs.values_mut() {
+                if rfq.cusip == c.cusip && rfq.state.is_live() && rfq.transition(RfqState::Canceled)
+                {
+                    effects.extend(canceled_effects(rfq));
+                }
+            }
+        }
+        effects
+    }
+
+    /// Applies a cluster timer event (Req 12.1-12.3): expires the RFQ if it is still live.
+    pub fn on_timer(&mut self, correlation_id: i64) -> Vec<Effect> {
+        let rfq = i32::try_from(correlation_id)
+            .ok()
+            .and_then(|id| self.rfqs.get_mut(&id));
+        let Some(rfq) = rfq else {
+            return vec![Effect::Diagnostic(format!(
+                "timer {correlation_id} does not belong to an RFQ"
+            ))];
+        };
+        if !rfq.transition(RfqState::Expired) {
+            return Vec::new();
+        }
+        vec![Effect::Broadcast(
+            RfqExpiredEvent {
+                rfq_id: rfq.id,
+                requester_user_id: rfq.requester,
+                responder_user_id: rfq.responder,
             }
             .into(),
         )]
