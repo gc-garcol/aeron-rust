@@ -203,7 +203,14 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
     }
 
     /// Ingress adapter: handles one message from a client (Req 26.1-26.6).
+    ///
+    /// Takes nothing during an election, as upstream does not poll ingress then: a new leader
+    /// may not have applied its whole log yet, and would give out session ids again.
     pub fn on_ingress(&mut self, bytes: &[u8], now_ns: i64) -> Result<(), IngressError> {
+        if self.election.is_some() {
+            return Err(IngressError::BackPressured);
+        }
+        self.begin_leadership(now_ns);
         let now_ms = now_ns / 1_000_000;
         let Ok(message) = Message::decode(bytes) else {
             return Ok(());

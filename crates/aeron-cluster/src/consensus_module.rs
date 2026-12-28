@@ -1257,6 +1257,18 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         self.events.push(ClusterEvent::ElectionError(e.0));
     }
 
+    /// Once per term led: elections complete in `do_work` or `on_message`, and whatever comes
+    /// next must find the state ready. The new leader's log becomes the cluster's log, so its
+    /// state covers all of it (upstream replays it in LEADER_REPLAY).
+    fn begin_leadership(&mut self, now_ns: i64) {
+        if self.is_active_leader() && self.leader_term_notified != Some(self.st.leadership_term_id)
+        {
+            self.leader_term_notified = Some(self.st.leadership_term_id);
+            self.apply_log_to(self.backend.append_position());
+            self.on_became_leader(now_ns);
+        }
+    }
+
     /// One duty cycle.
     pub fn do_work(&mut self, transport: &mut dyn ConsensusTransport, now_ns: i64) -> usize {
         if self.election.is_some() {
@@ -1270,15 +1282,7 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
             };
             return work;
         }
-        if self.is_active_leader() && self.leader_term_notified != Some(self.st.leadership_term_id)
-        {
-            // Elections complete in `do_work` or `on_message`; notify once per term. The new
-            // leader's log becomes the cluster's log, so its state covers all of it (upstream
-            // replays it in LEADER_REPLAY).
-            self.leader_term_notified = Some(self.st.leadership_term_id);
-            self.apply_log_to(self.backend.append_position());
-            self.on_became_leader(now_ns);
-        }
+        self.begin_leadership(now_ns);
         let mut work = self.backend.poll_follower_log();
         if work == 0 && self.st.role != Role::Leader && self.backend.is_follower_image_closed() {
             // The leader's heartbeats still arrive on the consensus stream, so nothing else

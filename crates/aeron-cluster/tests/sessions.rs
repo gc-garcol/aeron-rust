@@ -525,3 +525,40 @@ fn backup_queries_are_authenticated() {
         "{answers:?}"
     );
 }
+
+#[test]
+fn ingress_waits_for_the_election_to_end() {
+    let (mut sim, _, _, leader) = cluster(15);
+    let first = connect(&mut sim, leader, 1);
+    sim.run_for(100_000_000);
+    sim.crash(leader);
+    // A client asks both others at every step, as its request may arrive at any moment of the
+    // election; the first one taken opens a session.
+    let request = connect_request(2, b"", CLIENT_PROTOCOL_SEMANTIC_VERSION);
+    let mut taken = false;
+    let mut opened = None;
+    for _ in 0..20_000 {
+        for m in (0..3).filter(|m| *m != leader) {
+            let node = sim.node(m).unwrap();
+            let electing = node.election_state().is_some();
+            let leads = node.role() == Role::Leader;
+            if electing {
+                assert_eq!(
+                    ingress(&mut sim, m, &request),
+                    Err(IngressError::BackPressured)
+                );
+            } else if leads && !taken {
+                taken = ingress(&mut sim, m, &request).is_ok();
+            }
+            opened = opened.or(egress(&mut sim, m).into_iter().find_map(|(_, m)| match m {
+                Message::SessionEvent(e) if e.correlation_id == 2 => Some(e.cluster_session_id),
+                _ => None,
+            }));
+        }
+        if opened.is_some() {
+            break;
+        }
+        sim.step();
+    }
+    assert_eq!(opened, Some(first + 1));
+}
