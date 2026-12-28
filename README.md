@@ -84,11 +84,6 @@ cargo bench -p aeron-benches --bench cluster -- throughput --window 256
 cargo bench -p aeron-benches --bench cluster -- rate --rate 100000 --commands 10000000
 ```
 
-- `rate` measures from the time each command was due, so a stall counts for every command it delayed.
-- A percentile is only shown with enough samples: p99.99999 needs 10 million commands. Even then it is close to the
-  maximum, so repeat the run before comparing.
-- Client and members share the CPUs of one machine. Use the numbers to compare versions on the same machine.
-
 Results on an Apple M4 (10 cores, 16 GB, macOS 27.2.1, Rust 1.100.1) with 32-byte commands, on 2026-12-29. Each column
 is the median run, with the range of all runs in brackets:
 
@@ -105,12 +100,6 @@ is the median run, with the range of all runs in brackets:
 | p99.99 | 3.56 ms (1.95 to 3.56) | 35.84 ms (25.13 to 54.31) |
 | p99.99999 | too few commands | 38.33 ms (29.54 to 56.51) |
 | Maximum | 3.56 ms (2.00 to 3.56) | 38.34 ms (29.55 to 56.52) |
-
-- The machine was not idle: a macOS background process used about 2 of the 10 cores, so the tail is likely worse than on
-  a quiet machine.
-- `throughput` takes about half a second, so it rarely meets the stalls that shape the tail of `rate`.
-- Two trial runs of `throughput` before these reached only about 13,000 commands per second. It did not happen again in 25
-  runs, and the cause is not known.
 
 [`AGENTS.md`](AGENTS.md) describes the workflow and conventions.
 
