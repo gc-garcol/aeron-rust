@@ -42,6 +42,8 @@ pub const SNAPSHOT_STREAM_ID: i32 = 107;
 const LOG_INITIAL_TERM_ID: i32 = 0;
 /// How long to wait for the archive to start or stop a recording.
 const RECORDING_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long to wait for the driver to let go of the log publication of an earlier term.
+const PUBLICATION_TIMEOUT: Duration = Duration::from_secs(5);
 /// Delay before retrying a failed follower log replication.
 const JOIN_RETRY_DELAY: Duration = Duration::from_millis(200);
 
@@ -513,14 +515,22 @@ impl LogBackend for AeronLogBackend<'_> {
         let channel = format!(
             "aeron:udp?control-mode=manual|term-length={term_length}|mtu={mtu}|init-term-id={initial_term_id}|term-id={term_id}|term-offset={term_offset}|session-id={session_id}|alias=log"
         );
-        let publication = match self
-            .aeron
-            .add_exclusive_publication(&channel, LOG_STREAM_ID)
-        {
-            Ok(p) => p,
-            Err(e) => {
-                self.error(format!("log publication: {e}"));
-                return session_id;
+        // A member elected again soon after it led still has its last log publication in the
+        // driver, which lingers after it was closed and has the same session id.
+        let deadline = Instant::now() + PUBLICATION_TIMEOUT;
+        let publication = loop {
+            match self
+                .aeron
+                .add_exclusive_publication(&channel, LOG_STREAM_ID)
+            {
+                Ok(p) => break p,
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => {
+                    self.error(format!("log publication: {e}"));
+                    return session_id;
+                }
             }
         };
         let registration_id = publication.registration_id();
