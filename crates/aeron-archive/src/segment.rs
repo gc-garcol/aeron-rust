@@ -70,10 +70,10 @@ fn with_path(path: &Path, err: io::Error) -> io::Error {
 /// frame length `<= 0` or a frame running past the segment or file end. Returns
 /// `start_position` when there is no segment file; the result is never below it.
 ///
-/// A last fragment torn by the crash (not padding, straddling a page, with an all-zero page
-/// after its first page) is excluded and its bytes are zeroed on disk, so a later walk after
-/// an extension cannot read them as frame headers. Upstream refuses to start the Archive
-/// here and leaves the fix to `ArchiveTool verify`; this recovers automatically instead.
+/// Fails, as upstream does at Archive start, when the last fragment may be incomplete: it
+/// straddles a page and a page after its first one is all zero. A complete message holding
+/// a page of zeros looks the same, so the fragment is never dropped here; whether to keep it
+/// is decided with `ArchiveTool verify`. No file is modified.
 pub fn recover_stop_position(
     archive_dir: &Path,
     recording_id: i64,
@@ -112,21 +112,26 @@ pub fn recover_stop_position(
         offset += aligned;
     }
     if let Some((fragment_offset, aligned)) = last_fragment {
-        if is_torn(&bytes, fragment_offset, aligned) {
-            zero_range(&path, fragment_offset, aligned).map_err(|e| with_path(&path, e))?;
-            offset = fragment_offset;
+        if is_potentially_incomplete(&bytes, fragment_offset, aligned) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Found potentially incomplete last fragment straddling page boundary in file: {}\nRun `ArchiveTool verify` for corrective action!",
+                    path.display()
+                ),
+            ));
         }
     }
     Ok((base + offset as i64).max(start_position))
 }
 
-/// Page size used to detect a torn fragment (`Catalog.PAGE_SIZE` at 1.53.0).
+/// Page size used to detect an incomplete fragment (`Catalog.PAGE_SIZE` at 1.53.0).
 const RECOVERY_PAGE_SIZE: usize = 4096;
 
-/// Whether the fragment at `offset` (`aligned` bytes) was torn by a crash: it is not padding,
-/// it straddles a page boundary and some page after its first one is all zero. Padding is
-/// never torn: only its header is written, so the pages after it are zero by design.
-fn is_torn(bytes: &[u8], offset: usize, aligned: usize) -> bool {
+/// Whether the fragment at `offset` (`aligned` bytes) may have been cut off by a crash: it is
+/// not padding, it straddles a page boundary and some page after its first one is all zero.
+/// Padding is always complete: only its header is written, so the pages after it are zero.
+fn is_potentially_incomplete(bytes: &[u8], offset: usize, aligned: usize) -> bool {
     let frame_type = u16::from_le_bytes([bytes[offset + 6], bytes[offset + 7]]);
     let first_page_end = (offset / RECOVERY_PAGE_SIZE + 1) * RECOVERY_PAGE_SIZE;
     let end = offset + aligned;
@@ -139,13 +144,6 @@ fn is_torn(bytes: &[u8], offset: usize, aligned: usize) -> bool {
                     .iter()
                     .all(|b| *b == 0)
             })
-}
-
-/// Zeroes `length` bytes at `offset` in the file at `path`, keeping its length.
-fn zero_range(path: &Path, offset: usize, length: usize) -> io::Result<()> {
-    let file = OpenOptions::new().write(true).open(path)?;
-    write_all_at(&file, &vec![0u8; length], offset as u64)?;
-    file.sync_data()
 }
 
 /// Writes recorded blocks into segment files.
@@ -585,18 +583,18 @@ mod tests {
     }
 
     #[test]
-    fn recover_excludes_and_zeroes_torn_fragment() {
+    fn recover_refuses_an_incomplete_fragment_and_keeps_the_file() {
         let d = recovery_dir("torn");
         let p = d.join(segment_file_name(1, 0));
         // 4064 bytes, then a fragment crossing into the next page, which is all zero.
         write_segment(&p, 0, &[frame(4064), torn(4128, 32)], TERM);
-        assert_eq!(recover_stop_position(&d, 1, 0, TERM, TERM).unwrap(), 4064);
-        let bytes = std::fs::read(&p).unwrap();
-        assert_eq!(bytes.len(), TERM);
-        assert!(bytes[4064..4064 + 4128].iter().all(|b| *b == 0));
-        assert_eq!(bytes[..4064], frame(4064)[..]);
-        // Running the recovery again finds the same stop position.
-        assert_eq!(recover_stop_position(&d, 1, 0, TERM, TERM).unwrap(), 4064);
+        let before = std::fs::read(&p).unwrap();
+        let err = recover_stop_position(&d, 1, 0, TERM, TERM).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let message = err.to_string();
+        assert!(message.contains(&p.display().to_string()), "{message}");
+        assert!(message.contains("ArchiveTool verify"), "{message}");
+        assert_eq!(std::fs::read(&p).unwrap(), before);
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -618,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn recover_never_treats_padding_as_torn() {
+    fn recover_never_treats_padding_as_incomplete() {
         let d = recovery_dir("pad-torn");
         let p = d.join(segment_file_name(1, 0));
         let frames = [frame(4064), padding(TERM - 4064)];

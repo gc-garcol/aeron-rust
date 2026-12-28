@@ -370,7 +370,7 @@ fn repaired_recording_can_be_replicated_into() {
 }
 
 #[test]
-fn torn_fragment_is_excluded_from_replay_and_zeroed() {
+fn launch_fails_on_an_incomplete_last_fragment_and_keeps_it() {
     const PAGE: usize = 4096;
     let env = Env::new("unclean-torn");
     let aeron = env.client();
@@ -397,14 +397,14 @@ fn torn_fragment_is_excluded_from_replay_and_zeroed() {
     bytes[offset + 6..offset + 8].copy_from_slice(&frame_type::DATA.to_le_bytes());
     std::fs::write(&path, &bytes).unwrap();
 
-    let _archive = env.archive();
-    let mut client = connect(&aeron, 21);
-    assert_eq!(stop_position(&mut client, recording_id), clean_stop);
-    let expected: Vec<Vec<u8>> = (0..count).map(message).collect();
-    assert_eq!(
-        replay_all(&aeron, &mut client, recording_id, count),
-        expected
-    );
-    let bytes = std::fs::read(&path).unwrap();
-    assert!(bytes[offset..offset + length].iter().all(|b| *b == 0));
+    let err = match Archive::launch(env.archive_context()) {
+        Ok(_) => panic!("archive started with an incomplete last fragment"),
+        Err(e) => e.to_string(),
+    };
+    assert!(err.contains(&format!("recording {recording_id}")), "{err}");
+    assert!(err.contains(&path.display().to_string()), "{err}");
+    assert!(err.contains("ArchiveTool verify"), "{err}");
+    // It may be data: neither the segment nor the catalog entry was touched.
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(catalog_stop_position(&env, recording_id), NULL_POSITION);
 }

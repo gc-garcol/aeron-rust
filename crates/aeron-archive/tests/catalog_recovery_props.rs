@@ -88,7 +88,7 @@ impl Layout {
         std::fs::write(dir.join(name), file).unwrap();
     }
 
-    fn recover(&self, dir: &Path) -> i64 {
+    fn try_recover(&self, dir: &Path) -> std::io::Result<i64> {
         recover_stop_position(
             dir,
             self.recording_id,
@@ -96,7 +96,10 @@ impl Layout {
             self.term,
             self.segment,
         )
-        .unwrap()
+    }
+
+    fn recover(&self, dir: &Path) -> i64 {
+        self.try_recover(dir).unwrap()
     }
 
     fn descriptor(&self) -> RecordingDescriptorEntry {
@@ -209,12 +212,11 @@ proptest! {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    // Feature: archive-unclean-stop-recovery, Property 2: Torn fragment excluded. For any such
-    // sequence followed by a non-padding fragment that straddles a page and has an all-zero
-    // page after its first page, the recovered stop position equals the position before that
-    // fragment, and the fragment's bytes on disk are zero afterwards.
+    // Feature: archive-unclean-stop-recovery, Property 2: Incomplete fragment refused. For
+    // any such sequence followed by a non-padding fragment that straddles a page and has an
+    // all-zero page after its first page, recovery fails and the segment file is unchanged.
     #[test]
-    fn torn_fragment_excluded(
+    fn incomplete_fragment_refused(
         layout in layout(),
         frames in frames(),
         extra_slots in 1usize..256,
@@ -232,19 +234,18 @@ proptest! {
         torn[first_page_end - fragment_offset..].fill(0);
         layout.write(&dir, &[bytes, torn].concat(), layout.segment);
 
-        prop_assert_eq!(layout.recover(&dir), layout.base() + fragment_offset as i64);
-        let name = segment_file_name(layout.recording_id, layout.base());
-        let file = std::fs::read(dir.join(name)).unwrap();
-        prop_assert_eq!(file.len(), layout.segment);
-        prop_assert!(file[fragment_offset..fragment_offset + fragment_length]
-            .iter()
-            .all(|b| *b == 0));
+        let path = dir.join(segment_file_name(layout.recording_id, layout.base()));
+        let before = std::fs::read(&path).unwrap();
+        let err = layout.try_recover(&dir).unwrap_err();
+        prop_assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        prop_assert!(std::fs::read(&path).unwrap() == before);
         let _ = std::fs::remove_dir_all(dir);
     }
 
     // Feature: archive-unclean-stop-recovery, Property 3: Lower bound. For any recording and
     // any segment contents, including none, garbage or zero-length frames, the recovered stop
-    // position is at least start_position. With no segment file it equals start_position.
+    // position is at least start_position, unless the last fragment looks incomplete and
+    // recovery refuses it. With no segment file it equals start_position.
     #[test]
     fn lower_bound(
         layout in layout(),
@@ -264,7 +265,10 @@ proptest! {
             }
         }
         layout.write(&dir, &bytes, file_length.min(layout.segment));
-        prop_assert!(layout.recover(&dir) >= layout.start_position);
+        match layout.try_recover(&dir) {
+            Ok(position) => prop_assert!(position >= layout.start_position),
+            Err(e) => prop_assert_eq!(e.kind(), std::io::ErrorKind::InvalidData),
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
