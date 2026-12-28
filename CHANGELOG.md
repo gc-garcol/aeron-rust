@@ -6,6 +6,8 @@ workspace shares one version and is released together under the tag `v<version>`
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-28
+
 ### Fixed
 
 - **Cluster**: a member that stops and starts again rejoins without election errors. The join
@@ -67,7 +69,8 @@ First release: all three phases of the port, interoperable with upstream Aeron `
   `AeronCluster` client.
 - Interop suites against Java/C Aeron `1.53.0` for every phase, run in CI.
 
-[Unreleased]: https://github.com/gc-garcol/aeron-rust/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/gc-garcol/aeron-rust/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/gc-garcol/aeron-rust/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/gc-garcol/aeron-rust/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/gc-garcol/aeron-rust/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/gc-garcol/aeron-rust/releases/tag/v0.1.0

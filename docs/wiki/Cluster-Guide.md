@@ -17,10 +17,10 @@ cargo run -p aeron-cluster-client --example cluster_client
 
 ```toml
 [dependencies]
-aeron-cluster        = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.1" }  # members
-aeron-cluster-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.1" }  # clients
-aeron-client         = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.1" }
-aeron-driver         = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.1" }
+aeron-cluster        = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }  # members
+aeron-cluster-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }  # clients
+aeron-client         = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }
+aeron-driver         = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }
 ```
 
 ## 1. Write the service
