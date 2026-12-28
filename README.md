@@ -13,11 +13,11 @@ Behaviour follows upstream; the internal APIs are Rust, not a line-by-line trans
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/core-dashboard-dark.png">
-  <img alt="Cluster dashboard after the leader was killed and started again" src="docs/images/core-dashboard.png">
+  <img alt="Cluster dashboard with members, a backup and a standby, after the leader was killed and started again" src="docs/images/core-dashboard.png">
 </picture>
 
-*The [cluster dashboard](crates/aeron-cluster-dashboard) while clients send messages. The leader was killed, another
-member took over, and the old leader came back as a follower.*
+*The [cluster dashboard](crates/aeron-cluster-dashboard) of the [auction example](examples/auction). The leader was
+killed, another member took over, and the old leader came back as a follower. A backup and a standby follow the log.*
 
 ## Use it in your project
 
@@ -57,7 +57,7 @@ The wiki is generated from [`docs/wiki`](docs/wiki).
 | `crates/aeron-driver`, `aeron-client` | Media Driver and client library |
 | `crates/aeron-archive`, `aeron-archive-client` | Archive and its client |
 | `crates/aeron-cluster`, `aeron-cluster-client` | Consensus module, cluster node, service container, cluster client |
-| `crates/aeron-cluster-dashboard` | Web dashboard for cluster members |
+| `crates/aeron-cluster-dashboard` | Web dashboard for cluster members, backups and standbys |
 | `examples/` | The [examples](#examples) |
 | `benches/` | Transport and cluster benchmarks |
 | `interop/` | Interop suites and fixtures against upstream Aeron |

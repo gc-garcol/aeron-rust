@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use aeron_cluster::election::{ElectionConfig, Role};
 use aeron_cluster::node::{BackupState, BackupStatus, NodeMonitor, NodeStatus};
+use aeron_cluster_dashboard::BackupDashboardConfig;
 
 use crate::telemetry::meter;
 
@@ -15,6 +16,18 @@ pub fn data_dir(name: &str) -> PathBuf {
     std::env::var_os("AUCTION_DIR")
         .map_or_else(|| PathBuf::from("target/auction-example"), PathBuf::from)
         .join(name)
+}
+
+/// `port` on the address of `AUCTION_BIND`, by default on localhost only.
+pub fn bind_to(port: u16) -> String {
+    let host = std::env::var("AUCTION_BIND").unwrap_or_else(|_| "127.0.0.1".into());
+    format!("{host}:{port}")
+}
+
+/// Serves a backup or the standby at `address`, its `host:port` for the dashboards.
+pub fn backup_dashboard(address: &str) -> BackupDashboardConfig {
+    let port = address.rsplit(':').next().and_then(|p| p.parse().ok());
+    BackupDashboardConfig::new(&bind_to(port.unwrap_or(0)), address)
 }
 
 pub fn election_config() -> ElectionConfig {

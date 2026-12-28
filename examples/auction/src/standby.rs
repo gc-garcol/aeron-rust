@@ -5,6 +5,7 @@
 //! project ports. This is the small design of `examples/backup`: it never votes and the cluster
 //! does not wait for it, so what was committed just before a disaster may be missing.
 
+use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -14,6 +15,7 @@ use aeron_cluster::node::{
 };
 use aeron_cluster::service::ClusteredServiceContainer;
 use aeron_cluster::snapshot::decode_service_snapshot;
+use aeron_cluster_dashboard::{BackupDashboard, BackupDashboardConfig, ServiceProgress};
 
 use crate::domain::Engine;
 use crate::service::AuctionService;
@@ -131,6 +133,23 @@ impl Standby {
 
     pub fn progress(&self) -> Progress {
         self.progress.lock().expect("progress lock").clone()
+    }
+
+    /// Shows the standby on the dashboards of the cluster.
+    pub fn serve_dashboard(&self, config: BackupDashboardConfig) -> io::Result<BackupDashboard> {
+        let progress = Arc::clone(&self.progress);
+        let service = move || {
+            let p = progress.lock().expect("progress lock").clone();
+            ServiceProgress {
+                log_position: p.log_position,
+                error: p.error,
+            }
+        };
+        let config = BackupDashboardConfig {
+            service: Some(Arc::new(service)),
+            ..config
+        };
+        BackupDashboard::launch(&self.backup, config)
     }
 
     /// Reads the state, which is the cluster's at [`Progress::log_position`].

@@ -86,6 +86,7 @@ td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 220px; }
 .badge { display: inline-block; min-width: 72px; padding: 1px 9px; border-radius: 5px; text-align: center; font-size: 12.5px; font-weight: 600; background: var(--b); color: var(--i); }
 .Leader { --b: var(--leader); --i: var(--on-leader); } .Follower { --b: var(--follower); --i: var(--on-follower); }
 .Election { --b: var(--warning); --i: #0b0b0b; } .Down { --b: var(--critical); --i: #fff; }
+.Follows { --b: var(--follower); --i: var(--on-follower); } .Copies { --b: var(--warning); --i: #0b0b0b; }
 
 .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .chart { padding: 13px 16px 10px; min-width: 0; }
@@ -193,6 +194,16 @@ footer { margin-top: 22px; color: var(--muted); font-size: 12.5px; }
     </table></div>
   </section>
 
+  <section id="backups-section" hidden>
+    <h2>Backups and standbys</h2>
+    <div class="panel scroll members"><table>
+      <thead><tr><th>Name</th><th>State</th><th class="num">Term</th><th>Copies from</th><th class="num">Log copied</th>
+        <th class="num">Behind cluster</th><th class="num">Service behind copy</th><th class="num">Snapshots</th>
+        <th class="num">Up for</th><th class="num">Errors</th></tr></thead>
+      <tbody id="backups"></tbody>
+    </table></div>
+  </section>
+
   <section>
     <div class="charts" id="charts"></div>
   </section>
@@ -272,7 +283,7 @@ const store = {
   get(key, fallback) { try { return localStorage.getItem(`aeron-${key}`) ?? fallback; } catch { return fallback; } },
   set(key, value) { try { localStorage.setItem(`aeron-${key}`, value); } catch { /* private window */ } },
 };
-let cluster = null, members = [], paused = false, tab = 'events', hover = null;
+let cluster = null, members = [], backups = [], paused = false, tab = 'events', hover = null;
 let range = [2, 5, 15].includes(+store.get('range', 5)) ? +store.get('range', 5) : 5;
 /** Where the page reads from: '' is the member that served it. */
 let base = '', baseLost = false;
@@ -287,7 +298,7 @@ const newMember = ({ id, address }, i) => ({
 });
 const stateOf = m => m.segments.at(-1)?.state ?? null;
 const isUp = m => m.last && stateOf(m) !== 'Down';
-const name = m => `Member ${m.id}`;
+const name = m => m.title ?? `Member ${m.id}`;
 
 function enter(m, state, at) {
   const last = m.segments.at(-1);
@@ -327,6 +338,64 @@ function missed(m, at) {
   }
   m.segments.at(-1).to = at;
 }
+// ---- Backups and standbys: processes beside the cluster, which works without them.
+const HANG_MS = 15000;
+const newBackup = ({ name, address }) => ({ key: name, title: name[0].toUpperCase() + name.slice(1), address, color: 'var(--muted)',
+  last: null, behind: null, offset: 0, seen: 0, failures: 0, down: false, reading: false, events: [] });
+const ACTIVITY = { BackupQuery: 'Asking', SnapshotRetrieve: 'Copying', LiveLogRecord: 'Copying', LiveLogReplay: 'Copying',
+  UpdateRecordingLog: 'Copying', BackingUp: 'Following', ResetBackup: 'Retrying', Closed: 'Stopped' };
+const activity = b => b.down ? 'No answer' : !b.last ? 'Asking' : ACTIVITY[b.last.state] ?? b.last.state;
+const badge = b => ({ 'No answer': 'Down', Stopped: 'Down', Following: 'Follows' })[activity(b)] ?? 'Copies';
+/** Reads a backup without holding up the members: a slow one keeps only its own row waiting. */
+async function readBackup(b) {
+  if (b.reading) return;
+  b.reading = true;
+  const d = await get(`${base}/api/backup/${b.key}`).catch(() => null), at = Date.now();
+  b.reading = false;
+  const before = activity(b), first = !b.last, wasDown = b.down;
+  if (d) {
+    // Against what the leader said just before; compared later, a second of the log would seem to lack.
+    const l = leaderOf(), behind = l ? Math.max(0, l.last.commit - d.position) : null;
+    Object.assign(b, { last: d, behind, offset: at - d.now, seen: at, failures: 0, down: false });
+    if (wasDown) note(b, at, 'up', first ? 'Answers' : 'Answers again');
+    else if (activity(b) !== before) note(b, at, 'backup', `${activity(b)}${d.source === null ? '' : `, from member ${d.source}`}`);
+  } else if (++b.failures >= 2 && !b.down && !baseLost) {
+    b.down = true;
+    note(b, b.seen || at, 'down', b.last ? 'Stopped answering' : 'Does not answer');
+  }
+  if (b.events.length > MAX_EVENTS) b.events.splice(0, b.events.length - MAX_EVENTS);
+}
+/** They say nothing about the health of the cluster. */
+function judgeBackups(add) {
+  for (const b of backups) {
+    const d = b.last;
+    if (!d) { if (b.down) add('info', `${name(b)} does not answer on ${b.address}. The cluster works without it.`); continue; }
+    if (b.down) { add('warning', `${name(b)} stopped answering ${ago(now - b.seen)}. The cluster works without it, but nothing new is copied.`); continue; }
+    const idle = d.now - d.updated, limit = leaderOf()?.last.settings.logTermLength / 4;
+    if (d.state === 'Closed') add('warning', `${name(b)} stopped copying.`);
+    else if (idle > HANG_MS) add('warning', `${name(b)} hangs: nothing new for ${duration(idle)}.`);
+    else if (d.state === 'ResetBackup') add('warning', `${name(b)} failed and tries again. See the Errors tab.`);
+    else if (d.state === 'BackingUp' && b.behind > limit) add('warning', `${name(b)} is ${bytes(b.behind)} behind the cluster.`);
+    if (d.service?.error) add('warning', `The service of ${name(b)} does not go on: ${d.service.error}`);
+  }
+}
+function drawBackups({ l }) {
+  $('backups-section').hidden = !backups.length;
+  put('backups', backups.map(b => {
+    const d = b.last, stopped = b.down || d?.state === 'Closed';
+    const kind = d ? d.service ? 'Standby' : 'Backup' : null;
+    const who = html`<td><div class="who"><div><b>${name(b)}</b><small>${kind && kind !== name(b) && `${kind}, `}${b.address}</small></div></div></td>
+      <td class="state"><span class="badge ${badge(b)}">${activity(b)}</span></td>`;
+    if (!d) return html`<tr>${who}<td colspan="8" class="muted">Nothing known yet</td></tr>`;
+    const cell = (label, value) => html`<td class="num" data-label="${label}">${value}</td>`;
+    const source = d.source === null ? '–' : `Member ${d.source}${l ? l.id === d.source ? ' (leader)' : ' (follower)' : ''}`;
+    return html`<tr class="${stopped && 'stale'}">${who}${cell('Term', d.term === null ? '–' : number(d.term))}<td data-label="Copies from">${source}</td>
+      ${cell('Log copied', number(d.position))}${cell('Behind cluster', b.behind === null ? '–' : bytes(b.behind))}
+      ${cell('Service behind copy', d.service ? bytes(Math.max(0, d.position - d.service.position)) : '–')}${cell('Snapshots', number(d.snapshots.length))}
+      ${cell('Up for', stopped ? '–' : duration(d.now - d.started))}${cell('Errors', number(d.errorCount))}</tr>`;
+  }));
+}
+
 function forget(m, at) {
   const start = at - KEEP_MS - 5000;
   m.samples = m.samples.filter(s => s.t > start);
@@ -353,6 +422,7 @@ async function read() {
     cluster = await get('/api/cluster').catch(() => null);
     if (!cluster) return;
     members = cluster.members.map(newMember);
+    backups = (cluster.backups ?? []).map(newBackup);
     $('name').textContent = cluster.name;
     $('snapshot').hidden = !cluster.allowSnapshot;
     for (const m of members) $('filter-member').add(new Option(name(m), m.id));
@@ -364,6 +434,7 @@ async function read() {
   if (baseLost && await moveOn()) return read();
   const at = Date.now();
   members.forEach((m, i) => { answers[i] ? answered(m, answers[i], at) : missed(m, at); forget(m, at); });
+  if (!baseLost) backups.forEach(readBackup);
 }
 async function loop() {
   try {
@@ -405,6 +476,7 @@ function judge() {
   const title = up.length < quorum ? 'No quorum' : !l ? 'Electing' : level === 'good' ? 'Healthy' : 'Degraded';
   const recent = members.flatMap(m => m.last?.errors.filter(e => now - e.time - m.offset < 60000).map(e => e.count) ?? []);
   if (recent.length) add('info', `${recent.length === 1 ? 'One error was' : `${recent.length} different errors were`} reported in the last minute. See the Errors tab.`);
+  judgeBackups(add);
   if (l?.last.snapshotting) add('info', 'The cluster is taking a snapshot.');
   return { level, title, alerts, l, joined };
 }
@@ -574,7 +646,7 @@ function drawRoles() {
   put('roles-axis', [html`<span>${range} min ago</span>`, html`<span>now</span>`]);
 }
 
-const rowsOf = pick => members.flatMap(m => (m.last ? pick(m.last, m) : []).map(r => ({ ...r, m })));
+const rowsOf = pick => [...members, ...backups].flatMap(m => (m.last ? pick(m.last, m) : []).map(r => ({ ...r, m })));
 const table = (heads, rows, empty) => rows.length
   ? html`<div class="scroll"><table><thead><tr>${heads.map(([t, c]) => html`<th class="${c}">${t}</th>`)}</tr></thead><tbody>${rows}</tbody></table></div>`
   : html`<div class="none">${empty}</div>`;
@@ -582,11 +654,11 @@ const memberCell = m => html`<td><span class="who"><i class="dot" style="--c:${m
 const TABS = {
   events: ['Events', () => {
     const id = $('filter-member').value, text = $('filter-text').value.trim().toLowerCase();
-    const rows = members.filter(m => id === '' || m.id === +id).flatMap(m => m.events.map(e => ({ ...e, m })))
+    const rows = [...members, ...backups].filter(m => id === '' || m.id === +id).flatMap(m => m.events.map(e => ({ ...e, m })))
       .filter(e => e.text.toLowerCase().includes(text)).sort((a, b) => b.time - a.time).slice(0, 300);
     const level = e => ({ error: 'critical', down: 'critical', up: 'good' })[e.kind] ?? (e.text.startsWith('Election') ? 'warning' : 'info');
-    const label = { error: 'Error', down: 'No answer', up: 'Back', role: 'Role', term: 'Term', snapshot: 'Snapshot' };
-    return table([['Time'], ['Member'], ['Kind', 'extra'], ['Event']], rows.map(e => html`<tr><td class="num" style="text-align:left">${clock(e.time)}</td>${memberCell(e.m)}
+    const label = { error: 'Error', down: 'No answer', up: 'Back', role: 'Role', term: 'Term', snapshot: 'Snapshot', backup: 'Backup' };
+    return table([['Time'], ['From'], ['Kind', 'extra'], ['Event']], rows.map(e => html`<tr><td class="num" style="text-align:left">${clock(e.time)}</td>${memberCell(e.m)}
       <td class="extra"><span class="who"><i class="dot ${level(e)}"></i>${label[e.kind]}</span></td><td class="wrap">${e.text}</td></tr>`), text || id ? 'No event matches.' : 'No events yet.');
   }],
   sessions: ['Client sessions', ({ l }) => {
@@ -604,7 +676,7 @@ const TABS = {
   }],
   errors: ['Errors', () => {
     const rows = rowsOf((d, m) => d.errors.map(e => ({ ...e, time: e.time + m.offset }))).sort((a, b) => b.time - a.time);
-    return table([['Last time'], ['Member'], ['Count', 'num'], ['Error']], rows.map(e => html`<tr><td class="num" style="text-align:left">${when(e.time)}</td>${memberCell(e.m)}<td class="num">${number(e.count)}</td><td class="wrap">${e.message}</td></tr>`), 'No errors since the members started.');
+    return table([['Last time'], ['From'], ['Count', 'num'], ['Error']], rows.map(e => html`<tr><td class="num" style="text-align:left">${when(e.time)}</td>${memberCell(e.m)}<td class="num">${number(e.count)}</td><td class="wrap">${e.message}</td></tr>`), 'No errors since the start.');
   }],
   settings: ['Configuration', () => {
     const known = members.filter(m => m.last), rows = [];
@@ -638,7 +710,7 @@ function draw(live = true) {
   $('alerts').hidden = !state.alerts.length;
   const label = { critical: 'Critical', warning: 'Warning', info: 'Note' };
   put('alerts', state.alerts.map(a => html`<li><i class="dot ${a.level}"></i><b>${label[a.level]}</b><span>${a.text}</span></li>`));
-  drawTiles(state); drawMembers(state); CHARTS.forEach(drawChart); drawRoles(); drawTab(state);
+  drawTiles(state); drawMembers(state); drawBackups(state); CHARTS.forEach(drawChart); drawRoles(); drawTab(state);
   const source = members.find(m => base ? base === `http://${m.address}` : m.id === cluster.member);
   put('footer', html`Read from ${source ? name(source).toLowerCase() : 'this address'}${base && ', because the member that served this page stopped answering'}. aeron-cluster-dashboard ${cluster.version}`);
   $('snapshot').disabled = !state.l || !!base || state.l.last.snapshotting;

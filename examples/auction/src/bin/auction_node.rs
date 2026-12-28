@@ -11,7 +11,7 @@ use aeron_cluster::node::{ClusterNode, ClusterNodeConfig};
 use aeron_cluster::ClusteredService;
 use aeron_cluster_dashboard::{Dashboard, DashboardConfig};
 use auction_example::addresses::{member_id, port, Addresses};
-use auction_example::process::{data_dir, election_config, observe_member, stop_signal};
+use auction_example::process::{bind_to, data_dir, election_config, observe_member, stop_signal};
 use auction_example::service::AuctionService;
 use auction_example::telemetry;
 
@@ -39,10 +39,10 @@ fn run() -> Result<(), String> {
     let node = ClusterNode::launch(config);
     observe_member(&node.monitor());
 
-    let host = std::env::var("AUCTION_BIND").unwrap_or_else(|_| "127.0.0.1".into());
-    let bind = format!("{host}:{}", port(member, 9));
+    let bind = bind_to(port(member, 9));
     let mut config = DashboardConfig::new(&bind, &addresses.dashboards());
     config.name = "Auction cluster".into();
+    config.backups = addresses.backup_dashboards();
     config.allow_snapshot = true;
     // The member works without it.
     let dashboard = Dashboard::launch(&node, config)

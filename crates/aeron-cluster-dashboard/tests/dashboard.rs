@@ -10,9 +10,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aeron_cluster::election::{ElectionConfig, Role};
-use aeron_cluster::node::{ClusterNode, ClusterNodeConfig};
+use aeron_cluster::node::{ClusterBackup, ClusterBackupConfig, ClusterNode, ClusterNodeConfig};
 use aeron_cluster::{ClientSession, Cluster, ClusteredService};
-use aeron_cluster_dashboard::{Dashboard, DashboardConfig};
+use aeron_cluster_dashboard::{
+    BackupDashboard, BackupDashboardConfig, Dashboard, DashboardConfig, ServiceProgress,
+};
 use aeron_sbe::cluster::CloseReason;
 use ports::free_port;
 
@@ -45,11 +47,24 @@ impl ClusteredService for Nothing {
     fn on_terminate(&mut self, _c: &mut dyn Cluster) {}
 }
 
+fn ask(address: &str, request: &str, headers: &[&str]) -> (String, String) {
+    let mut stream = TcpStream::connect(address).unwrap();
+    let head = format!("{request} HTTP/1.1\r\n{}\r\n\r\n", headers.join("\r\n"));
+    stream.write_all(head.as_bytes()).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").expect("an HTTP answer");
+    (head.into(), body.into())
+}
+
 struct TestCluster {
     base: PathBuf,
     /// `None` for a member that was stopped.
     members: Vec<Option<(Dashboard, ClusterNode)>>,
     addresses: Vec<String>,
+    consensus_endpoints: String,
+    /// Where the members look for the backup `copy`; nothing is there at first.
+    backup_address: String,
 }
 
 impl TestCluster {
@@ -72,6 +87,10 @@ impl TestCluster {
             .enumerate()
             .map(|(id, a)| format!("{id}={a}"))
             .collect();
+        let consensus_endpoints: Vec<&str> =
+            specs.iter().filter_map(|m| m.split(',').nth(2)).collect();
+        let consensus_endpoints = consensus_endpoints.join(",");
+        let backup_address = format!("localhost:{}", free_port());
         let members = (0..3)
             .map(|id| {
                 let mut config = ClusterNodeConfig::new(
@@ -91,6 +110,7 @@ impl TestCluster {
                 let config = DashboardConfig {
                     name: "Test \"cluster\"".into(),
                     allow_snapshot,
+                    backups: format!("copy={backup_address}"),
                     ..DashboardConfig::new(&addresses[id], &dashboards.join(","))
                 };
                 Some((Dashboard::launch(&node, config).unwrap(), node))
@@ -100,6 +120,8 @@ impl TestCluster {
             base,
             members,
             addresses,
+            consensus_endpoints,
+            backup_address,
         };
         cluster.await_leader();
         cluster
@@ -125,13 +147,7 @@ impl TestCluster {
     }
 
     fn ask_with(&self, id: usize, request: &str, headers: &[&str]) -> (String, String) {
-        let mut stream = TcpStream::connect(&self.addresses[id]).unwrap();
-        let head = format!("{request} HTTP/1.1\r\n{}\r\n\r\n", headers.join("\r\n"));
-        stream.write_all(head.as_bytes()).unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
-        let (head, body) = answer.split_once("\r\n\r\n").expect("an HTTP answer");
-        (head.into(), body.into())
+        ask(&self.addresses[id], request, headers)
     }
 
     fn snapshots(&self, id: usize) -> usize {
@@ -234,4 +250,61 @@ fn a_snapshot_is_taken_only_when_allowed_and_asked_by_the_page() {
     await_true("snapshot on every member", || {
         (0..3).all(|id| cluster.snapshots(id) == 1)
     });
+}
+
+#[test]
+fn every_member_shows_the_backup() {
+    let cluster = TestCluster::start("backup", true);
+    let (_, json) = cluster.ask(0, "GET /api/cluster", &[]);
+    let listed = format!(
+        "\"backups\":[{{\"name\":\"copy\",\"address\":\"{}\"}}]",
+        cluster.backup_address
+    );
+    assert!(json.contains(&listed), "{json}");
+    let code = |request| cluster.ask(0, request, &[]).0[9..12].to_string();
+    assert_eq!(code("GET /api/backup/copy"), "502");
+    assert_eq!(code("GET /api/backup/other"), "404");
+
+    let mut config = ClusterBackupConfig::new(
+        &cluster.consensus_endpoints,
+        &cluster.base.join("backup"),
+        "localhost:0",
+        &format!("localhost:{}", free_port()),
+    );
+    config.backup_interval = Duration::from_millis(300);
+    config.cool_down_interval = Duration::from_millis(200);
+    let mut backup = ClusterBackup::launch(config);
+    let config = BackupDashboardConfig {
+        service: Some(Arc::new(|| ServiceProgress {
+            log_position: 7,
+            error: Some("a \"quoted\" error".into()),
+        })),
+        ..BackupDashboardConfig::new(&cluster.backup_address, &cluster.backup_address)
+    };
+    let _served = BackupDashboard::launch(&backup, config).unwrap();
+    let leader = cluster.await_leader();
+    await_true("the backup follows", || {
+        (0..3).all(|id| {
+            let (_, json) = cluster.ask(id, "GET /api/backup/copy", &[]);
+            json.contains("\"state\":\"BackingUp\"")
+                && json.contains("{\"position\":7,\"error\":\"a \\\"quoted\\\" error\"}")
+                && json.contains("\"snapshots\":[]")
+        })
+    });
+    cluster.ask(leader, "POST /api/snapshot", &["X-Aeron-Dashboard: page"]);
+    await_true("the snapshot is copied", || {
+        let (_, json) = cluster.ask(leader, "GET /api/backup/copy", &[]);
+        json.contains("\"snapshots\":[{\"term\":")
+    });
+
+    // Only members and this machine ask it, by its own address.
+    let code = |request, host| ask(&cluster.backup_address, request, &[host]).0[9..12].to_string();
+    assert_eq!(code("GET /api/backup", "Host: localhost"), "200");
+    assert_eq!(code("GET /api/backup", "Host: evil.example"), "403");
+    assert_eq!(code("GET /", "Host: localhost"), "404");
+    assert_eq!(code("POST /api/backup", "Host: localhost"), "405");
+
+    backup.close();
+    let (_, json) = cluster.ask(leader, "GET /api/backup/copy", &[]);
+    assert!(json.contains("\"state\":\"Closed\""), "{json}");
 }

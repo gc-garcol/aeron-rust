@@ -3,6 +3,7 @@
 //! ```sh
 //! cargo run -p aeron-cluster-dashboard --example dashboard_node -- 0   # in three terminals: 0, 1, 2
 //! cargo run -p aeron-cluster-dashboard --example dashboard_load        # optional: clients that send
+//! cargo run -p aeron-cluster-dashboard --example dashboard_backup      # optional: a backup
 //! ```
 //!
 //! Open <http://localhost:20319>; members 1 and 2 serve the same page on ports 20329 and 20339.
@@ -24,6 +25,8 @@ const CLUSTER_MEMBERS: &str = "\
 2,localhost:20330,localhost:20331,localhost:20332,localhost:20333,localhost:20334";
 /// The dashboard of each member.
 const DASHBOARDS: &str = "0=localhost:20319,1=localhost:20329,2=localhost:20339";
+/// What `dashboard_backup` serves.
+const BACKUPS: &str = "backup=localhost:20349";
 
 /// Counts messages and answers with the count.
 #[derive(Default)]
@@ -102,6 +105,7 @@ fn main() {
         &node,
         DashboardConfig {
             name: "Counter cluster".into(),
+            backups: BACKUPS.into(),
             allow_snapshot: true,
             ..DashboardConfig::new(&bind, DASHBOARDS)
         },

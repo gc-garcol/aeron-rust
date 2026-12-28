@@ -15,6 +15,8 @@ use aeron_cluster::node::ClusterBackupConfig;
 pub const GATEWAY_PORT: u16 = 20490;
 /// Where the standby takes commands.
 pub const STANDBY_HTTP_PORT: u16 = 20459;
+/// Where the standby serves its state to the dashboards.
+const STANDBY_DASHBOARD_PORT: u16 = 20458;
 const BACKUP: i32 = 3;
 const STANDBY: i32 = 4;
 
@@ -84,6 +86,24 @@ impl Addresses {
         self.join(",", |id, host| format!("{id}={host}:{}", port(id, 9)))
     }
 
+    /// Where the backup serves its state to the dashboards: `host:port`.
+    pub fn backup_dashboard(&self) -> String {
+        format!("{}:{}", self.backup, port(BACKUP, 9))
+    }
+
+    pub fn standby_dashboard(&self) -> String {
+        format!("{}:{STANDBY_DASHBOARD_PORT}", self.standby)
+    }
+
+    /// `name=host:port,...`
+    pub fn backup_dashboards(&self) -> String {
+        format!(
+            "backup={},standby={}",
+            self.backup_dashboard(),
+            self.standby_dashboard()
+        )
+    }
+
     /// A backup that copies the cluster to `dir`.
     pub fn backup(&self, dir: &Path) -> ClusterBackupConfig {
         self.follower(BACKUP, &self.backup, dir)
@@ -147,6 +167,10 @@ mod tests {
         let a = Addresses::parse("a, b,c").unwrap();
         assert_eq!(a.ingress_endpoints(), "0=a:20410,1=b:20420,2=c:20430");
         assert_eq!(a.dashboards(), "0=a:20419,1=b:20429,2=c:20439");
+        assert_eq!(
+            a.backup_dashboards(),
+            "backup=localhost:20449,standby=localhost:20458"
+        );
         assert!(a
             .cluster_members()
             .starts_with("0,a:20410,a:20411,a:20412,a:20413,a:20414|1,b:20420,"));

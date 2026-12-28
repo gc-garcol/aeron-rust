@@ -16,7 +16,9 @@ use aeron_cluster::ClusteredService;
 use auction_example::addresses::{Addresses, STANDBY_HTTP_PORT};
 use auction_example::domain::Engine;
 use auction_example::gateway::stopped;
-use auction_example::process::{data_dir, election_config, observe_backup, observe_member};
+use auction_example::process::{
+    backup_dashboard, data_dir, election_config, observe_backup, observe_member,
+};
 use auction_example::service::AuctionService;
 use auction_example::standby::Standby;
 use auction_example::telemetry;
@@ -55,6 +57,10 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("AUCTION_BIND: {e}"))?;
     let _telemetry = telemetry::init("auction-standby", "standby")?;
     let standby = Standby::launch(addresses.standby(&data_dir("standby")));
+    // Stays when the standby takes over, and then says that it stopped copying.
+    let _dashboard = standby
+        .serve_dashboard(backup_dashboard(&addresses.standby_dashboard()))
+        .inspect_err(|e| tracing::warn!("not on the dashboard: {e}"));
     let mode = Arc::new(Mutex::new(Mode::Following(standby)));
     let for_metrics = Arc::clone(&mode);
     observe_backup(move || match &*for_metrics.lock().expect("mode lock") {

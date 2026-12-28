@@ -31,7 +31,7 @@ use aeron_sbe::cluster::SessionMessageHeader;
 
 pub use backend::{AeronLogBackend, BackendConfig, LOG_STREAM_ID};
 pub use backup::{
-    BackupState, BackupStatus, BackupView, ClusterBackup, ClusterBackupConfig,
+    BackupMonitor, BackupState, BackupStatus, BackupView, ClusterBackup, ClusterBackupConfig,
     ClusterBackupEventsListener, EventsListenerSupplier, ReplayStart, SourceType,
 };
 pub use details::{

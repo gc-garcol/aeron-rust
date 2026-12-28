@@ -104,6 +104,24 @@ pub struct ErrorRecord {
     pub message: String,
 }
 
+impl ErrorRecord {
+    /// Adds an error to `records`, where one that repeats is a single record.
+    pub(super) fn add(records: &mut Vec<Self>, now_ms: i64, message: String) {
+        match records.last_mut() {
+            Some(last) if last.message == message => {
+                last.time_ms = now_ms;
+                last.count += 1;
+            }
+            _ => records.push(Self {
+                time_ms: now_ms,
+                count: 1,
+                message,
+            }),
+        }
+        keep_latest(records);
+    }
+}
+
 impl NodeDetails {
     pub(super) fn new(config: &ClusterNodeConfig, now_ms: i64) -> Self {
         Self {
@@ -125,18 +143,7 @@ impl NodeDetails {
 
     pub(super) fn record_error(&mut self, now_ms: i64, message: String) {
         self.error_count += 1;
-        match self.errors.last_mut() {
-            Some(last) if last.message == message => {
-                last.time_ms = now_ms;
-                last.count += 1;
-            }
-            _ => self.errors.push(ErrorRecord {
-                time_ms: now_ms,
-                count: 1,
-                message,
-            }),
-        }
-        keep_latest(&mut self.errors);
+        ErrorRecord::add(&mut self.errors, now_ms, message);
     }
 
     pub(super) fn update(

@@ -173,9 +173,11 @@ let dashboard = Dashboard::launch(&node, config)?; // stops when dropped
 
 ![Cluster dashboard](https://raw.githubusercontent.com/gc-garcol/aeron-rust/main/docs/images/core-dashboard.png)
 
-It has no login: listen on localhost or a network you trust. Options, contents and an example cluster are in its
-[README](https://github.com/gc-garcol/aeron-rust/tree/main/crates/aeron-cluster-dashboard). For your own monitoring,
-`ClusterNode::monitor()` gives the same data: `status()` and `details()`.
+It has no login: listen on localhost or a network you trust. Backups and standbys can be on it too: serve a
+`BackupDashboard` next to each and name them in `DashboardConfig::backups`. Options, contents and an example cluster are
+in its [README](https://github.com/gc-garcol/aeron-rust/tree/main/crates/aeron-cluster-dashboard). For your own
+monitoring, `ClusterNode::monitor()` gives the same data: `status()` and `details()`. `ClusterBackup::monitor()` does so
+for a backup.
 
 ## Interoperability
 

@@ -38,7 +38,7 @@ The two use the same ports, so run one at a time. The auctions are kept; to star
 |---------|------|
 | <http://localhost:20490> | The auctions |
 | <http://localhost:20491> | Grafana: dashboard, traces and logs |
-| <http://localhost:20419> | [Cluster dashboard](../../crates/aeron-cluster-dashboard), also on `20429` and `20439` |
+| <http://localhost:20419> | [Cluster dashboard](../../crates/aeron-cluster-dashboard), also on `20429` and `20439`. Shows the backup and the standby while they run |
 | <http://localhost:20492> | Prometheus |
 
 For a market with some traders in it, install [k6](https://k6.io) and run:

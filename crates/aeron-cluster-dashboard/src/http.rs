@@ -1,9 +1,10 @@
 //! The HTTP server: the page and the API.
 
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use aeron_cluster::ToggleState;
@@ -27,13 +28,17 @@ const ACTION_HEADER: &str = "X-Aeron-Dashboard";
 
 const JSON: &str = "application/json";
 
-struct Response {
+pub struct Response {
     code: &'static str,
     content_type: &'static str,
     body: String,
 }
 
 impl Response {
+    pub fn json(body: String) -> Self {
+        Self::ok(JSON, body)
+    }
+
     fn ok(content_type: &'static str, body: String) -> Self {
         Self {
             code: "200 OK",
@@ -42,7 +47,7 @@ impl Response {
         }
     }
 
-    fn error(code: &'static str, message: &str) -> Self {
+    pub fn error(code: &'static str, message: &str) -> Self {
         Self {
             code,
             content_type: JSON,
@@ -51,10 +56,74 @@ impl Response {
     }
 }
 
-pub fn serve(listener: &TcpListener, shared: &Arc<Shared>) {
+/// What a server answers.
+pub trait Site: Send + Sync + 'static {
+    fn respond(&self, request: &Request<'_>) -> Response;
+
+    /// Whether pages from `authority` may read the answers.
+    fn may_read(&self, _authority: &str) -> bool {
+        false
+    }
+}
+
+/// A running HTTP server; stops when dropped.
+pub struct Server {
+    address: SocketAddr,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Server {
+    /// Serves `site` until `stop` is set and the server closed.
+    pub fn launch(
+        listener: TcpListener,
+        stop: Arc<AtomicBool>,
+        site: Arc<impl Site>,
+    ) -> io::Result<Self> {
+        let address = listener.local_addr()?;
+        let stopped = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
+            .name("dashboard-server".into())
+            .spawn(move || serve(&listener, &stopped, &site))?;
+        Ok(Self {
+            address,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    pub fn close(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        // Wakes the server, which waits for a connection.
+        let mut address = self.address;
+        if address.ip().is_unspecified() {
+            address.set_ip(match address {
+                SocketAddr::V4(_) => std::net::Ipv4Addr::LOCALHOST.into(),
+                SocketAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
+            });
+        }
+        let _ = TcpStream::connect_timeout(&address, Duration::from_secs(1));
+        let _ = thread.join();
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn serve(listener: &TcpListener, stop: &AtomicBool, site: &Arc<impl Site>) {
     let connections = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
-        if shared.stop.load(Ordering::Acquire) {
+        if stop.load(Ordering::Acquire) {
             return;
         }
         let Ok(stream) = stream else {
@@ -66,15 +135,15 @@ pub fn serve(listener: &TcpListener, shared: &Arc<Shared>) {
         }
         // Browsers open idle connections ahead of time; they must not block the others.
         connections.fetch_add(1, Ordering::AcqRel);
-        let (shared, open) = (Arc::clone(shared), Arc::clone(&connections));
+        let (site, open) = (Arc::clone(site), Arc::clone(&connections));
         std::thread::spawn(move || {
-            let _ = answer(stream, &shared);
+            let _ = answer(stream, &*site);
             open.fetch_sub(1, Ordering::AcqRel);
         });
     }
 }
 
-fn answer(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
+fn answer(mut stream: TcpStream, site: &impl Site) -> io::Result<()> {
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let deadline = Instant::now() + IO_TIMEOUT;
@@ -89,15 +158,12 @@ fn answer(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
     }
     let head = String::from_utf8_lossy(&head);
     let request = Request::parse(&head);
-    let response = respond(&request, shared);
+    let response = site.respond(&request);
     // The page goes on with another member when the one that served it is gone.
     let origin = request
         .header("Origin")
         .filter(|_| request.method == "GET")
-        .filter(|o| {
-            o.strip_prefix("http://")
-                .is_some_and(|o| is_member(o, shared))
-        })
+        .filter(|o| o.strip_prefix("http://").is_some_and(|o| site.may_read(o)))
         .map_or(String::new(), |o| {
             format!("Access-Control-Allow-Origin: {o}\r\n")
         });
@@ -116,9 +182,9 @@ fn answer(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
     stream.write_all(response.body.as_bytes())
 }
 
-struct Request<'a> {
-    method: &'a str,
-    path: &'a str,
+pub struct Request<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
     query: &'a str,
     headers: Vec<(&'a str, &'a str)>,
 }
@@ -142,7 +208,7 @@ impl<'a> Request<'a> {
         }
     }
 
-    fn header(&self, name: &str) -> Option<&'a str> {
+    pub fn header(&self, name: &str) -> Option<&'a str> {
         self.headers
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
@@ -163,6 +229,16 @@ impl<'a> Request<'a> {
     }
 }
 
+impl Site for Shared {
+    fn respond(&self, request: &Request<'_>) -> Response {
+        respond(request, self)
+    }
+
+    fn may_read(&self, authority: &str) -> bool {
+        is_member(authority, self)
+    }
+}
+
 fn respond(request: &Request<'_>, shared: &Shared) -> Response {
     // A foreign name that resolves to this address is a foreign site (DNS rebinding).
     if !request.header("Host").is_some_and(|h| is_this(h, shared)) {
@@ -173,6 +249,13 @@ fn respond(request: &Request<'_>, shared: &Shared) -> Response {
         ("GET", "/") => Response::ok("text/html; charset=utf-8", PAGE.into()),
         ("GET", "/api/cluster") => Response::ok(JSON, cluster_json(shared)),
         ("GET", "/api/member") => Response::ok(JSON, member_json(request, shared)),
+        ("GET", path) if path.starts_with("/api/backup/") => {
+            let name = &path["/api/backup/".len()..];
+            match shared.backups.iter().find(|(n, _)| n == name) {
+                Some((_, address)) => read(address, "GET /api/backup"),
+                None => Response::error("404 Not Found", "no such backup"),
+            }
+        }
         ("GET", path) => match path.strip_prefix("/api/member/").map(str::parse::<i32>) {
             Some(Ok(id)) if id == me => Response::ok(JSON, member_json(request, shared)),
             Some(Ok(id)) => read_member(id, request, shared),
@@ -190,12 +273,19 @@ fn cluster_json(shared: &Shared) -> String {
             .string("address", address)
             .end()
     });
+    let backups = shared.backups.iter().map(|(name, address)| {
+        Object::new()
+            .string("name", name)
+            .string("address", address)
+            .end()
+    });
     Object::new()
         .string("name", &shared.name)
         .number("member", shared.monitor.member_id())
         .string("version", env!("CARGO_PKG_VERSION"))
         .boolean("allowSnapshot", shared.allow_snapshot)
         .array("members", members)
+        .array("backups", backups)
         .end()
 }
 
@@ -217,8 +307,13 @@ fn read_member(id: i32, request: &Request<'_>, shared: &Shared) -> Response {
     let query = request
         .known()
         .map_or(String::new(), |(i, s)| format!("?instance={i}&since={s}"));
-    match ask(address, &format!("GET /api/member{query}"), "") {
-        Ok((200, body)) => Response::ok(JSON, body),
+    read(address, &format!("GET /api/member{query}"))
+}
+
+/// Passes on what another dashboard answers.
+fn read(address: &str, request: &str) -> Response {
+    match ask(address, request, "") {
+        Ok((200, body)) => Response::json(body),
         Ok((code, _)) => Response::error("502 Bad Gateway", &format!("{address} answered {code}")),
         Err(e) => Response::error("502 Bad Gateway", &format!("{address}: {e}")),
     }
@@ -305,20 +400,25 @@ fn normal(authority: &str) -> String {
     }
 }
 
-/// Whether `authority` is the dashboard of a member.
-fn is_member(authority: &str, shared: &Shared) -> bool {
-    let authority = normal(authority);
-    shared.members.iter().any(|(_, m)| normal(m) == authority)
+/// Whether both name the same place.
+pub fn is_same(a: &str, b: &str) -> bool {
+    normal(a) == normal(b)
 }
 
-/// Whether `authority` names this dashboard: as configured, by its address, or as localhost, also
-/// through a tunnel with another port.
+/// Whether `authority` is the dashboard of a member.
+fn is_member(authority: &str, shared: &Shared) -> bool {
+    shared.members.iter().any(|(_, m)| is_same(m, authority))
+}
+
+/// Whether `authority` names this dashboard: as configured, or by its address.
 fn is_this(authority: &str, shared: &Shared) -> bool {
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port)) => (host, port),
-        None => (authority, "80"),
-    };
+    is_local(authority, shared.address) || is_member(authority, shared)
+}
+
+/// Whether `authority` is the bound address, or localhost, also through a tunnel with another
+/// port.
+pub fn is_local(authority: &str, bound: SocketAddr) -> bool {
+    let (host, port) = authority.rsplit_once(':').unwrap_or((authority, "80"));
     port.parse::<u16>().is_ok() && matches!(host, "localhost" | "127.0.0.1" | "[::1]")
-        || is_member(authority, shared)
-        || authority == shared.address.to_string()
+        || authority == bound.to_string()
 }

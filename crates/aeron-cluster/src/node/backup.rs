@@ -38,7 +38,7 @@ use aeron_sbe::cluster::{
 
 use super::backend::{ARCHIVE_CONTROL_STREAM_ID, LOG_STREAM_ID};
 use super::recordings::{self, Descriptor};
-use super::{allocate_counter, launch_archive, launch_driver, poll_bytes};
+use super::{allocate_counter, launch_archive, launch_driver, now_ns, poll_bytes, ErrorRecord};
 use crate::cluster_member::{set_is_leader, ClusterMember, NULL_POSITION};
 use crate::consensus::{ConsensusMessage, CONSENSUS_STREAM_ID_DEFAULT, SEND_ATTEMPTS};
 use crate::consensus_module::CLIENT_PROTOCOL_SEMANTIC_VERSION;
@@ -280,12 +280,52 @@ pub struct BackupStatus {
     /// `(leadership term, log position)` of the consensus module snapshots held.
     pub snapshots: Vec<(i64, i64)>,
     pub errors: Vec<String>,
+    /// The latest errors with their times, oldest first; one that repeats is a single record.
+    pub error_records: Vec<ErrorRecord>,
+    /// All errors since the start.
+    pub error_count: u64,
+    /// When the backup started, in milliseconds since 1970.
+    pub started_ms: i64,
+    /// When this was written; it gets old when the backup hangs.
+    pub updated_ms: i64,
+}
+
+impl BackupStatus {
+    fn record_error(&mut self, now_ms: i64, error: String) {
+        self.error_count += 1;
+        ErrorRecord::add(&mut self.error_records, now_ms, error.clone());
+        self.errors.push(error);
+        let n = self.errors.len();
+        if n > 1000 {
+            self.errors.drain(..n - 1000);
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    now_ns() / 1_000_000
+}
+
+/// Watches a backup from anywhere, also after the [`ClusterBackup`] was closed.
+#[derive(Clone)]
+pub struct BackupMonitor(Arc<Mutex<BackupStatus>>);
+
+impl std::fmt::Debug for BackupMonitor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackupMonitor").finish_non_exhaustive()
+    }
+}
+
+impl BackupMonitor {
+    pub fn status(&self) -> BackupStatus {
+        self.0.lock().expect("status lock").clone()
+    }
 }
 
 /// A running backup; stops when dropped. Its directories stay.
 pub struct ClusterBackup {
     stop: Arc<AtomicBool>,
-    status: Arc<Mutex<BackupStatus>>,
+    monitor: BackupMonitor,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -300,7 +340,11 @@ impl ClusterBackup {
     /// failed, see [`status`](Self::status)).
     pub fn launch(config: ClusterBackupConfig) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
-        let status = Arc::new(Mutex::new(BackupStatus::default()));
+        let status = Arc::new(Mutex::new(BackupStatus {
+            started_ms: now_ms(),
+            updated_ms: now_ms(),
+            ..BackupStatus::default()
+        }));
         let (s, st) = (Arc::clone(&stop), Arc::clone(&status));
         let handle = thread::Builder::new()
             .name("cluster-backup".into())
@@ -308,7 +352,7 @@ impl ClusterBackup {
                 let result = run(config, &s, &st);
                 let mut status = st.lock().expect("status lock");
                 if let Err(e) = result {
-                    status.errors.push(format!("backup failed: {e}"));
+                    status.record_error(now_ms(), format!("backup failed: {e}"));
                 }
                 status.state = BackupState::Closed;
                 status.started = true;
@@ -316,7 +360,7 @@ impl ClusterBackup {
             .expect("backup thread starts");
         let backup = Self {
             stop,
-            status,
+            monitor: BackupMonitor(status),
             handle: Some(handle),
         };
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -327,7 +371,12 @@ impl ClusterBackup {
     }
 
     pub fn status(&self) -> BackupStatus {
-        self.status.lock().expect("status lock").clone()
+        self.monitor.status()
+    }
+
+    /// A handle to watch the backup with from elsewhere.
+    pub fn monitor(&self) -> BackupMonitor {
+        self.monitor.clone()
     }
 
     /// Stops the backup; it continues from its directories when launched again.
@@ -615,10 +664,9 @@ impl<'a> Agent<'a> {
             .filter(|e| e.entry_type == crate::recording_log::ENTRY_TYPE_SNAPSHOT)
             .map(|e| (e.leadership_term_id, e.log_position))
             .collect();
-        st.errors.append(&mut self.errors);
-        let n = st.errors.len();
-        if n > 1000 {
-            st.errors.drain(..n - 1000);
+        st.updated_ms = now_ms();
+        for error in self.errors.drain(..) {
+            st.record_error(now_ms(), error);
         }
     }
 

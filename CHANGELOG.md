@@ -13,6 +13,9 @@ workspace shares one version and is released together under the tag `v<version>`
   deviation and percentiles up to p99.99999, for ping-pong, a window of unanswered commands or a fixed rate.
 - **Auction example**: live auctions on a 3-member cluster with a trading screen, a backup and a standby. Traces, metrics
   and logs go to Tempo, Prometheus and Loki over OpenTelemetry, and k6 benchmarks it.
+- **Cluster dashboard**: shows backups and standbys: state, source, bytes behind the cluster, snapshots and errors. Serve
+  a `BackupDashboard` next to each and name them in `DashboardConfig::backups`, a new field.
+- **Cluster**: `ClusterBackup::monitor`, and the times of start, last update and errors in `BackupStatus`.
 
 ### Fixed
 
