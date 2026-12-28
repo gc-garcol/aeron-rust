@@ -1,6 +1,7 @@
 # Backup example
 
-Backs up the 3-member cluster of the [RFQ example](../rfq) and builds new members from the backup.
+Backs up the 3-member cluster of the [RFQ example](../rfq), builds new members from the backup, and runs a standby that
+can take over.
 
 It always uses the crates in [`crates/`](../../crates) of this checkout: no release contains `ClusterBackup` yet.
 
@@ -8,6 +9,7 @@ It always uses the crates in [`crates/`](../../crates) of this checkout: no rele
 |--------|--------------|-------|-------|
 | `rfq_backup` | Copies the cluster's log and snapshots and keeps following them | `target/rfq-example/backup` | `20241`, `20243` |
 | `rfq_restore <0-2>` | Builds that member of the RFQ cluster from the backup | `target/rfq-example/member-<id>` | none |
+| `rfq_standby` | A backup that also runs the RFQ service, and can take over | `target/rfq-example/standby` | `20250` to `20254` |
 
 Run everything from the repository root, on one machine.
 
@@ -64,6 +66,40 @@ Then start the three `rfq_node`. The cluster continues from the end of the backu
 
 `rfq_restore` refuses while the backup is running, and when the member still has data. The backup itself is not changed.
 
+## Run a standby
+
+`rfq_backup` only stores the log. `rfq_standby` also applies it to an RFQ service, so the state is ready when the cluster
+is lost.
+
+This is not a port. Aeron's Cluster Standby is a commercial product; this is a small design of our own on top of
+`ClusterBackup`, in [`src/standby.rs`](src/standby.rs).
+
+With the three members running:
+
+```sh
+cargo run --manifest-path examples/backup/Cargo.toml --bin rfq_standby
+```
+
+```text
+standby: BackingUp source=0 (follower) term=0 log=864 snapshots=0 | service at 864: 1 instruments, 1 rfqs
+```
+
+Type `rfqs` to list the RFQs it knows. To take over, stop all three members and type `promote`. The standby becomes the
+only member of a new cluster, with everything it had copied. Clients connect to it by its address:
+
+```sh
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_admin -- --user 500 --endpoints 0=localhost:20250
+```
+
+Before you rely on this design:
+
+- **You decide when to promote.** The standby does not take over by itself, because it cannot tell a lost cluster from a
+  lost network. If the old cluster still runs, there are two that no longer agree. `promote` refuses while the standby
+  still receives the log.
+- **The last commands may be missing.** The cluster does not wait for the standby.
+- **One member has no failover.** To go back to three, stop the standby and build three members from its directory with
+  `restore_member`.
+
 ## In your own code
 
 - `aeron_cluster::node::ClusterBackup` runs a backup. `ClusterBackupConfig` says where the members are and how often to
@@ -71,4 +107,7 @@ Then start the three `rfq_node`. The cluster continues from the end of the backu
 - `aeron_cluster::node::restore_member(backup_dir, member_dir)` builds a member. Launch its `ClusterNode` with
   `fresh = false`; the default, `true`, deletes the directory first.
 
-[`src/bin/`](src/bin) shows both.
+- `ClusterBackupConfig::events_listener` gets the copied log and snapshots as they arrive. The standby is such a
+  listener.
+
+[`src/bin/`](src/bin) and [`src/standby.rs`](src/standby.rs) show them in use.

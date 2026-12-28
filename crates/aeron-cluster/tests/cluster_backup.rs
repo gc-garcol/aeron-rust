@@ -79,7 +79,8 @@ impl TestBackup {
         config.progress_timeout = Duration::from_secs(3);
         config.cool_down_interval = Duration::from_millis(200);
         let seen = Arc::new(Mutex::new(Seen::default()));
-        config.events_listener = Some(Box::new(Listener(Arc::clone(&seen))));
+        let listener = Listener(Arc::clone(&seen));
+        config.events_listener = Some(Box::new(move || Box::new(listener)));
         Self {
             backup: ClusterBackup::launch(config),
             seen,

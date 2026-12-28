@@ -102,7 +102,7 @@ pub enum ReplayStart {
 }
 
 /// Follows a backup's progress (`ClusterBackupEventsListener`); called on the backup's thread.
-pub trait ClusterBackupEventsListener: Send {
+pub trait ClusterBackupEventsListener {
     fn on_backup_query(&mut self) {}
     fn on_possible_failure(&mut self, _error: &str) {}
     fn on_backup_response(
@@ -121,6 +121,10 @@ pub trait ClusterBackupEventsListener: Send {
     /// The log is recorded up to `log_position`; all of it is committed.
     fn on_live_log_progress(&mut self, _backup: &mut BackupView<'_>, _log_position: i64) {}
 }
+
+/// Creates the listener on the backup's thread, so it can own what stays on one thread, such as a
+/// [`ClusteredServiceContainer`](crate::service::ClusteredServiceContainer).
+pub type EventsListenerSupplier = Box<dyn FnOnce() -> Box<dyn ClusterBackupEventsListener> + Send>;
 
 /// What a backup holds, for its [`ClusterBackupEventsListener`].
 pub struct BackupView<'a> {
@@ -219,7 +223,7 @@ pub struct ClusterBackupConfig {
     pub cool_down_interval: Duration,
     /// Credentials for the members' consensus modules and archives.
     pub credentials_supplier: Arc<dyn Fn() -> Box<dyn CredentialsSupplier> + Send + Sync>,
-    pub events_listener: Option<Box<dyn ClusterBackupEventsListener>>,
+    pub events_listener: Option<EventsListenerSupplier>,
 }
 
 impl std::fmt::Debug for ClusterBackupConfig {
@@ -359,7 +363,7 @@ fn run(
     let archive_dir = config.base_dir.join("archive");
     let cluster_dir = config.base_dir.join("cluster");
     std::fs::create_dir_all(&cluster_dir).map_err(|e| e.to_string())?;
-    let listener = config.events_listener.take();
+    let listener = config.events_listener.take().map(|create| create());
     let mut driver = launch_driver(&aeron_dir)?;
     let replication_channel = format!("aeron:udp?endpoint={host}:0");
     let mut archive = launch_archive(&archive_dir, &aeron_dir, None, &replication_channel, None)?;

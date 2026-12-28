@@ -1,6 +1,6 @@
 [package]
 name = "backup-example"
-description = "Cluster backup and new nodes from a backup for the RFQ example."
+description = "Cluster backup, new nodes from a backup and a standby for the RFQ example."
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.100.1"
@@ -12,7 +12,13 @@ publish = false
 
 [dependencies]
 aeron-cluster = { path = "../../crates/aeron-cluster" }
+aeron-sbe = { path = "../../crates/aeron-sbe" }
 rfq-example = { path = "../rfq" }
+
+[dev-dependencies]
+aeron-client = { path = "../../crates/aeron-client" }
+aeron-cluster-client = { path = "../../crates/aeron-cluster-client" }
+aeron-driver = { path = "../../crates/aeron-driver" }
 
 [lints.rust]
 unsafe_code = "forbid"
