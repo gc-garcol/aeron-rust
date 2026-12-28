@@ -138,7 +138,7 @@ Two terminals, users 500 and 501. Lines starting with `<` are output, shown in b
 
 Things to try:
 
-- `rfq-create AAA 5 buy` is below the minimum size: `create RFQ failed: QUANTITY_BELOW_MIN_SIZE`.
+- `rfq-create AAA 5 buy` is below the minimum size: `create RFQ failed: INSTRUMENT_MIN_SIZE_NOT_MET`.
 - `rfq-create AAA 100 sell 3` and wait: `RFQ 2 expired` is broadcast by a cluster timer.
 - Stop the leader's `rfq_node`. The clients print `new leader: member N`, and the negotiation continues where it
   was.
@@ -202,6 +202,47 @@ The port fixes several upstream issues:
 - instruments are listed in CUSIP order.
 
 See the [example README](https://github.com/gc-garcol/aeron-rust/tree/main/examples/rfq#differences-from-upstream).
+
+## Use curl
+
+Newer than `v0.3.0`: run it from the `main` branch.
+
+`rfq_http` is a client that takes the same commands over HTTP:
+
+```sh
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_http
+```
+
+```sh
+curl "localhost:20290/commands?user=500" -d "instrument-add AAA 10"     # add instrument: SUCCESS
+curl "localhost:20290/commands?user=500" -d "rfq-create AAA 100 buy"    # create RFQ 1: ok
+curl "localhost:20290/commands?user=501" -d "rfq-quote 1 99"            # quote RFQ 1: ok
+curl "localhost:20290/commands?user=500" -d "rfq-accept 1"              # accept RFQ 1: ok
+curl localhost:20290/events                                             # what all users were told
+```
+
+`rfq-create` answers the id to use in the next commands. An RFQ expires after 30 seconds; add a number of seconds to give
+it longer: `rfq-create AAA 100 buy 600`.
+
+| Request | Answer |
+|---------|--------|
+| `POST /commands?user=<id>` with a command line as the body | The cluster's reply |
+| `GET /events` | The last 100 broadcasts, oldest first |
+
+| Status | Meaning |
+|--------|---------|
+| `200` | Done |
+| `400` | Not a valid command; the body says how it is used |
+| `409` | The cluster refused it, e.g. `create RFQ failed: INSTRUMENT_MIN_SIZE_NOT_MET` |
+| `504` | No reply within 5 seconds, e.g. during an election. The command may still have been taken: look at `/events` |
+
+Each member also answers with its status as JSON:
+
+```sh
+curl localhost:20219/status     # 20229 and 20239 for members 1 and 2
+```
+
+The client is an example: it listens on localhost only and has no login, so the caller says which user it is.
 
 ## Backup and standby
 

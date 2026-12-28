@@ -4,7 +4,10 @@
 #[path = "../../../test-support/free_port.rs"]
 mod ports;
 
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -683,4 +686,78 @@ fn leader_failover_keeps_state() {
     assert_eq!(a.broadcasts(), b.broadcasts());
     a.client.close();
     b.client.close();
+}
+
+/// What `curl` gets: the status code and the body.
+fn curl(address: std::net::SocketAddr, request: &str, body: &str) -> (String, String) {
+    let mut stream = TcpStream::connect(address).unwrap();
+    let request = format!(
+        "{request} HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    (head[9..12].to_string(), body.trim_end().to_string())
+}
+
+#[test]
+fn commands_over_http() {
+    let _serial = serial();
+    let env = Env::new("http");
+    let cluster = RfqCluster::start(&env);
+    cluster.await_leader();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (ingress, stopped) = (cluster.ingress.clone(), Arc::clone(&stop));
+    let client =
+        std::thread::spawn(move || rfq_example::http_client::run(listener, &ingress, &stopped));
+    // The client takes requests once it is connected.
+    let events = Instant::now() + STEP_TIMEOUT;
+    while curl(address, "GET /events", "").0 != "200" {
+        assert!(Instant::now() < events, "not connected");
+    }
+
+    for (user, line, code, answer) in [
+        (
+            500,
+            "instrument-add AAA 10",
+            "200",
+            "add instrument: SUCCESS",
+        ),
+        (
+            500,
+            "instrument-list",
+            "200",
+            "instruments: AAA (enabled, min 10)",
+        ),
+        (500, "rfq-create AAA 100 buy", "200", "create RFQ 1: ok"),
+        (
+            500,
+            "rfq-create AAA 5 buy",
+            "409",
+            "create RFQ failed: INSTRUMENT_MIN_SIZE_NOT_MET",
+        ),
+        (501, "rfq-quote 1 99", "200", "quote RFQ 1: ok"),
+        (500, "rfq-accept 1", "200", "accept RFQ 1: ok"),
+        (
+            500,
+            "rfq-accept",
+            "400",
+            "missing <rfq-id>\nusage: rfq-accept <rfq-id>",
+        ),
+    ] {
+        let got = curl(address, &format!("POST /commands?user={user}"), line);
+        assert_eq!(got, (code.into(), answer.into()), "{line}");
+    }
+    let last = "RFQ 1 accepted at 99 by user 500 (requester 500, responder 501)";
+    let deadline = Instant::now() + STEP_TIMEOUT;
+    while !curl(address, "GET /events", "").1.ends_with(last) {
+        assert!(Instant::now() < deadline, "no event");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    stop.store(true, Ordering::Release);
+    client.join().unwrap().unwrap();
 }

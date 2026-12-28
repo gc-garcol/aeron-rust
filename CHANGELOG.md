@@ -6,6 +6,10 @@ workspace shares one version and is released together under the tag `v<version>`
 
 ## [Unreleased]
 
+### Added
+
+- **RFQ example**: `rfq_http`, a client that takes the commands of `rfq_admin` over HTTP, for `curl`.
+
 ## [0.3.0] - 2026-12-28
 
 ### Added

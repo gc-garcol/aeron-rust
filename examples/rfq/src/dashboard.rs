@@ -154,7 +154,7 @@ fn respond<'a>(head: &'a str, status: &Mutex<String>) -> Response<'a> {
 }
 
 /// Whether `host[:port]` names this machine's loopback address.
-fn is_local(authority: &str) -> bool {
+pub(crate) fn is_local(authority: &str) -> bool {
     let (host, port) = authority.split_once(':').unwrap_or((authority, "80"));
     (host == "localhost" || host == "127.0.0.1") && port.parse::<u16>().is_ok()
 }

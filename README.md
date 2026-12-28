@@ -46,6 +46,22 @@ cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_admin -- --user 500
 To back up this cluster, build a new member from the backup, or run a standby that can take over, see the
 [backup example](examples/backup).
 
+Or send them with `curl`. Start the HTTP client in another terminal:
+
+```sh
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_http
+```
+
+```sh
+curl "localhost:20290/commands?user=500" -d "instrument-add AAA 10"     # add instrument: SUCCESS
+curl "localhost:20290/commands?user=500" -d "rfq-create AAA 100 buy"    # create RFQ 1: ok
+curl "localhost:20290/commands?user=501" -d "rfq-quote 1 99"            # quote RFQ 1: ok
+curl "localhost:20290/commands?user=500" -d "rfq-accept 1"              # accept RFQ 1: ok
+curl localhost:20290/events                                             # what all users were told
+```
+
+A new RFQ expires after 30 seconds; use the id that `rfq-create` answers.
+
 For the smallest possible cluster, there is also an echo service:
 
 ```sh

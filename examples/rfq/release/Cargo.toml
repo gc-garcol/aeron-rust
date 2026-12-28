@@ -24,6 +24,10 @@ path = "../src/bin/rfq_node.rs"
 name = "rfq_admin"
 path = "../src/bin/rfq_admin.rs"
 
+[[bin]]
+name = "rfq_http"
+path = "../src/bin/rfq_http.rs"
+
 [[test]]
 name = "e2e_cluster"
 path = "../tests/e2e_cluster.rs"

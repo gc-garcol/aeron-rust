@@ -72,13 +72,53 @@ A negotiation:
 < RFQ 1 accepted at 98 by user 501 (requester 500, responder 501)
 ```
 
-Type `help` in `rfq_admin` for every command. Type `snapshot` in the leader's `rfq_node` terminal to take a snapshot.
+Type `help` in `rfq_admin` for every command, or [use curl](#use-curl). Type `snapshot` in the leader's `rfq_node` terminal to take a snapshot.
 Each member keeps its files in `target/rfq-example/member-<id>`. Delete that directory to start from an empty state.
 
 | Binary | Ports | Options |
 |--------|-------|---------|
 | `rfq_node <0-2>` | `202m0..202m4` for member `m` (ingress, consensus, log, catch-up, archive), TCP `202m9` (dashboard) | none |
 | `rfq_admin` | ephemeral egress port, embedded media driver | `--user <id>` (or `USER_ID`), `--endpoints <id=host:port,...>` |
+| `rfq_http` | TCP `20290`, ephemeral egress port, embedded media driver | `--endpoints <id=host:port,...>` |
+
+## Use curl
+
+`rfq_http` is a client that takes the same commands over HTTP:
+
+```sh
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_http
+```
+
+```sh
+curl "localhost:20290/commands?user=500" -d "instrument-add AAA 10"     # add instrument: SUCCESS
+curl "localhost:20290/commands?user=500" -d "rfq-create AAA 100 buy"    # create RFQ 1: ok
+curl "localhost:20290/commands?user=501" -d "rfq-quote 1 99"            # quote RFQ 1: ok
+curl "localhost:20290/commands?user=500" -d "rfq-accept 1"              # accept RFQ 1: ok
+curl localhost:20290/events                                             # what all users were told
+```
+
+`rfq-create` answers the id to use in the next commands. An RFQ expires after 30 seconds; add a number of seconds to give
+it longer: `rfq-create AAA 100 buy 600`.
+
+| Request | Answer |
+|---------|--------|
+| `POST /commands?user=<id>` with a command line as the body | The cluster's reply |
+| `GET /events` | The last 100 broadcasts, oldest first |
+
+| Status | Meaning |
+|--------|---------|
+| `200` | Done |
+| `400` | Not a valid command; the body says how it is used |
+| `409` | The cluster refused it, e.g. `create RFQ failed: INSTRUMENT_MIN_SIZE_NOT_MET` |
+| `504` | No reply within 5 seconds, e.g. during an election. The command may still have been taken: look at `/events` |
+
+Each member also answers with its status as JSON:
+
+```sh
+curl localhost:20219/status     # 20229 and 20239 for members 1 and 2
+```
+
+The client is an example: it listens on localhost only and has no login, so the caller says which user it is.
 
 ## Layout
 
@@ -91,8 +131,9 @@ Each member keeps its files in `target/rfq-example/member-<id>`. Delete that dir
 | `src/service.rs` | `RfqService`: the `ClusteredService` that decodes ingress, runs the engine and applies its effects |
 | `src/snapshot.rs` | Snapshot format (`RFQSNAP1`) and restore validation |
 | `src/admin.rs` | Command-line parsing and egress formatting for `rfq_admin` |
+| `src/http_client.rs` | The client for `curl`: HTTP requests to cluster commands and back |
 | `src/dashboard.rs`, `src/dashboard.html` | Cluster dashboard and member status over HTTP, with `std` only |
-| `src/bin/` | `rfq_node`, `rfq_admin` |
+| `src/bin/` | `rfq_node`, `rfq_admin`, `rfq_http` |
 
 ## Tests
 
