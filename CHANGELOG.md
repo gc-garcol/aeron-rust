@@ -11,6 +11,13 @@ workspace shares one version and is released together under the tag `v<version>`
 - **RFQ example**: `rfq_http`, a client that takes the commands of `rfq_admin` over HTTP, for `curl`.
 - **Benchmarks**: `cluster` measures a 3-member cluster: commands per second and latency up to
   p99.99999, for ping-pong, a window of unanswered commands or a fixed rate.
+- **Auction example**: live auctions on a 3-member cluster with a trading screen, a backup and a standby. Traces, metrics
+  and logs go to Tempo, Prometheus and Loki over OpenTelemetry, and k6 benchmarks it.
+
+### Fixed
+
+- **Cluster**: members and backups on separate hosts could not replicate the log, so no leader was elected. The archive
+  got its answers on `localhost` whatever `ClusterNodeConfig::replication_channel` said.
 
 ## [0.3.0] - 2026-12-28
 

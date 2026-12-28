@@ -337,12 +337,24 @@ fn launch_archive(
     replication_channel: &str,
     archive_id: Option<i64>,
 ) -> Result<Archive, String> {
+    let mut ctx = archive_context(archive_dir, aeron_dir, control_channel, replication_channel);
+    ctx.archive_id = archive_id;
+    Archive::launch(ctx).map_err(|e| e.to_string())
+}
+
+fn archive_context(
+    archive_dir: &Path,
+    aeron_dir: &Path,
+    control_channel: Option<String>,
+    replication_channel: &str,
+) -> ArchiveContext {
     let mut ctx = ArchiveContext::new(archive_dir, aeron_dir);
     ctx.control_channel = control_channel;
     ctx.replication_channel = replication_channel.to_string();
-    ctx.archive_id = archive_id;
+    // The archive of the other member answers here: its default, localhost, is another host there.
+    ctx.replication_response_channel = replication_channel.to_string();
     ctx.segment_file_length = 16 * 1024 * 1024;
-    Archive::launch(ctx).map_err(|e| e.to_string())
+    ctx
 }
 
 /// Adds a counter of this cluster (`ClusterCounters.allocate`): its key is the cluster id.
@@ -602,4 +614,17 @@ fn run(config: &ClusterNodeConfig, shared: &Shared) -> Result<(), String> {
     archive.close();
     driver.close();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn other_hosts_reach_the_archive_for_replication() {
+        let channel = "aeron:udp?endpoint=node1:0";
+        let ctx = archive_context(Path::new("archive"), Path::new("aeron"), None, channel);
+        assert_eq!(ctx.replication_channel, channel);
+        assert_eq!(ctx.replication_response_channel, channel);
+    }
 }

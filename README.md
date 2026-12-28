@@ -62,6 +62,11 @@ A new RFQ expires after 30 seconds; use the id that `rfq-create` answers.
 To back up this cluster, build a new member from the backup, or run a standby that can take over, see the
 [backup example](examples/backup).
 
+For a bigger example with a web page, see the [auction example](examples/auction): live auctions with traces, metrics
+and logs in Grafana, a standby, and a k6 benchmark.
+
+[![The auction example](docs/images/auction.png)](examples/auction)
+
 For the smallest possible cluster, there is also an echo service:
 
 ```sh
@@ -115,6 +120,7 @@ aeron-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.3.0"
 | [Getting Started](https://github.com/gc-garcol/aeron-rust/wiki/Getting-Started) | Add the crates, run a Media Driver, publish and subscribe |
 | [Cluster Guide](https://github.com/gc-garcol/aeron-rust/wiki/Cluster-Guide) | Write a replicated service, run `ClusterNode` members, connect with `AeronCluster` |
 | [RFQ Example](https://github.com/gc-garcol/aeron-rust/wiki/RFQ-Example) | A complete replicated server: run it, use the client, see how it is built |
+| [Auction Example](https://github.com/gc-garcol/aeron-rust/wiki/Auction-Example) | Live auctions with a web page, OpenTelemetry, a standby and a benchmark |
 | [Releases and Versioning](https://github.com/gc-garcol/aeron-rust/wiki/Releases-and-Versioning) | Version policy, upgrading, cutting a release |
 
 The wiki is generated from [`docs/wiki`](docs/wiki).
@@ -143,6 +149,7 @@ Task-level detail: [`specs/aeron-rust-port/tasks.md`](specs/aeron-rust-port/task
 | `crates/aeron-cluster-dashboard` | Web dashboard for cluster members |
 | `examples/rfq` | Request-For-Quote server on a 3-member cluster, with a dashboard |
 | `examples/backup` | Backup, new members from a backup, and a standby for that cluster |
+| `examples/auction` | Live auctions with a trading screen, OpenTelemetry, a standby and a k6 benchmark |
 | `benches/` | Transport and cluster benchmarks |
 | `interop/` | Interop suites and fixtures against upstream Aeron |
 | `specs/` | Requirements, design and task lists |

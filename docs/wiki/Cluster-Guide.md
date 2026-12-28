@@ -75,12 +75,14 @@ let mut config = ClusterNodeConfig::new(
     Arc::new(|_member, _service_id| Box::new(Counter { value: 0 }) as Box<dyn ClusteredService>),
 );
 config.fresh = false;            // keep the log and snapshots across restarts
+config.replication_channel = format!("aeron:udp?endpoint=host{member_id}:0"); // this member's own host
 let node = ClusterNode::launch(config);
 println!("{:?}", node.status()); // role, term, leader, commit position, errors
 ```
 
 | Setting | Default | Notes |
 |---------|---------|-------|
+| `replication_channel` | `localhost`, any port | Where other members send the log. Set it when members run on separate hosts; needs a release after `v0.3.0` |
 | `election` | upstream timeouts | `leader_heartbeat_timeout_ns` (10 s) bounds failover time |
 | `session_timeout_ns` | 10 s | Sessions without keepalive or messages are closed (`TIMEOUT`) |
 | `service_count` | 1 | Services get ids `0..n` |
@@ -152,7 +154,8 @@ membership is fixed, as in Aeron 1.53, so this is for two cases:
 
 The [backup example](https://github.com/gc-garcol/aeron-rust/tree/main/examples/backup) does all this for the
 [[RFQ Example]]. It also has a standby, which applies the copied log to a service and can take over. That is a design of
-this project: Aeron's own Cluster Standby is a commercial product and is not ported.
+this project: Aeron's own Cluster Standby is a commercial product and is not ported. The [[Auction Example]] has both
+too.
 
 ## 5. Watch the cluster
 

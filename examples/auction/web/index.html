@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Aeron Auction</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23fcd535' d='M8 0l3 3-3 3-3-3zM3 5l3 3-3 3-3-3zm10 0l3 3-3 3-3-3zM8 10l3 3-3 3-3-3z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0l3 3-3 3-3-3zM3 5l3 3-3 3-3-3zm10 0l3 3-3 3-3-3zM8 10l3 3-3 3-3-3z"/></svg>AERON <span>AUCTION</span></a>
+  <nav>
+    <a id="cluster-link" target="_blank" rel="noopener" hidden>Cluster</a>
+    <a id="grafana-link" target="_blank" rel="noopener" hidden>Metrics</a>
+  </nav>
+  <div class="grow"></div>
+  <span id="connection" class="connection" role="status">Connecting</span>
+  <button id="user" class="ghost" title="Change user">Choose a name</button>
+  <button id="sell" class="primary">List an item</button>
+</header>
+
+<main>
+  <section class="panel markets" aria-label="Auctions">
+    <div class="search"><input id="search" type="search" placeholder="Search items or sellers" aria-label="Search"></div>
+    <div id="filters" class="chips" role="group" aria-label="Filter"></div>
+    <div class="row head">
+      <button data-sort="title">Item</button>
+      <button data-sort="price">Price / Chg</button>
+      <button data-sort="ends">Ends</button>
+    </div>
+    <div id="list" class="list"></div>
+  </section>
+
+  <section class="panel ticker" id="ticker" aria-label="Selected auction">
+    <div class="name"><span id="t-icon" class="icon"></span><div><h1 id="t-title">No auction selected</h1><small id="t-seller"></small></div></div>
+    <div class="big" id="t-price">–</div>
+    <dl>
+      <div><dt>Change</dt><dd id="t-change">–</dd></div>
+      <div><dt>Start price</dt><dd id="t-start">–</dd></div>
+      <div><dt>Min. step</dt><dd id="t-step">–</dd></div>
+      <div><dt>Bids</dt><dd id="t-bids">–</dd></div>
+      <div><dt>Ends in</dt><dd id="t-ends">–</dd></div>
+    </dl>
+  </section>
+
+  <section class="panel chart" aria-label="Price">
+    <div class="panel-title">Price <small id="chart-note"></small></div>
+    <div id="chart"></div>
+    <p id="description"></p>
+  </section>
+
+  <section class="panel book" aria-label="Bids">
+    <div class="panel-title">Bids <small id="book-note"></small></div>
+    <div class="bid head"><span>Price</span><span>Bidder</span><span>Time</span></div>
+    <div id="book" class="list"></div>
+  </section>
+
+  <section class="panel order" aria-label="Place a bid">
+    <div class="panel-title">Place a bid</div>
+    <form id="bid-form" novalidate>
+      <div class="kv"><span>Current price</span><b id="o-price">–</b></div>
+      <div class="kv"><span>Lowest valid bid</span><b id="o-min">–</b></div>
+      <label class="field"><span>Your bid</span>
+        <button type="button" id="less" aria-label="One step less">−</button>
+        <input id="amount" inputmode="decimal" autocomplete="off" aria-label="Your bid in dollars">
+        <button type="button" id="more" aria-label="One step more">+</button>
+      </label>
+      <div class="quick" role="group" aria-label="Quick amounts">
+        <button type="button" data-steps="0">Min</button>
+        <button type="button" data-steps="1">+1 step</button>
+        <button type="button" data-steps="5">+5</button>
+        <button type="button" data-steps="10">+10</button>
+      </div>
+      <button id="bid" class="buy">Place bid</button>
+      <p id="bid-note" class="note" role="status"></p>
+    </form>
+  </section>
+
+  <section class="panel mine" aria-label="Activity">
+    <div class="tabs" role="tablist">
+      <button role="tab" data-tab="bids">My bids</button>
+      <button role="tab" data-tab="listings">My listings</button>
+      <button role="tab" data-tab="feed">Live activity</button>
+    </div>
+    <div id="mine" class="list"></div>
+  </section>
+</main>
+
+<dialog id="user-dialog">
+  <form method="dialog" id="user-form">
+    <h2>Who are you?</h2>
+    <p>This is an example without passwords. Pick any name; use another one in a second window to bid against yourself.</p>
+    <label class="text">Name<input id="user-name" maxlength="20" pattern="[A-Za-z0-9_\-]{1,20}" required autocomplete="off" title="Letters, digits, - and _"></label>
+    <div class="actions"><button type="button" class="ghost" data-close>Cancel</button><button class="primary">Continue</button></div>
+  </form>
+</dialog>
+
+<dialog id="sell-dialog">
+  <form id="sell-form">
+    <h2>List an item</h2>
+    <label class="text">Title<input name="title" maxlength="80" required autocomplete="off"></label>
+    <label class="text">Description<textarea name="description" maxlength="500" rows="3"></textarea></label>
+    <div class="two">
+      <label class="text">Category<select name="category"></select></label>
+      <label class="text">Duration<select name="duration">
+        <option value="60">1 minute</option><option value="300" selected>5 minutes</option>
+        <option value="900">15 minutes</option><option value="3600">1 hour</option>
+        <option value="86400">1 day</option><option value="604800">7 days</option>
+      </select></label>
+      <label class="text">Start price ($)<input name="start" inputmode="decimal" required value="100"></label>
+      <label class="text">Minimum step ($)<input name="step" inputmode="decimal" required value="5"></label>
+    </div>
+    <p class="note" id="sell-note" role="status">A bid in the last 10 seconds extends the auction by up to 10 seconds.</p>
+    <div class="actions"><button type="button" class="ghost" data-close>Cancel</button><button class="primary">Start auction</button></div>
+  </form>
+</dialog>
+<div id="toasts" role="status" aria-live="polite"></div>
+</body>
+</html>

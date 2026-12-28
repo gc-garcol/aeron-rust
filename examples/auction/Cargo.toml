@@ -1,0 +1,37 @@
+[package]
+name = "auction-example"
+description = "Live auctions on Aeron Cluster, with a trading screen, OpenTelemetry and a k6 benchmark."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+# Standalone project on the crates of this checkout, like the RFQ example.
+[workspace]
+
+[dependencies]
+aeron-client = { path = "../../crates/aeron-client" }
+aeron-cluster = { path = "../../crates/aeron-cluster" }
+aeron-cluster-client = { path = "../../crates/aeron-cluster-client" }
+aeron-cluster-dashboard = { path = "../../crates/aeron-cluster-dashboard" }
+aeron-driver = { path = "../../crates/aeron-driver" }
+aeron-sbe = { path = "../../crates/aeron-sbe" }
+
+axum = { version = "=0.8.9", features = ["ws"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+tokio = { version = "=1.55.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+opentelemetry = "=0.33.1"
+opentelemetry_sdk = "=0.33.1"
+opentelemetry-otlp = "=0.33.1"
+opentelemetry-appender-tracing = "=0.33.1"
+tracing = "=0.1.45"
+tracing-subscriber = { version = "=0.3.24", features = ["env-filter"] }
+
+[dev-dependencies]
+proptest = "=1.5.0"
+
+[lints.rust]
+unsafe_code = "forbid"

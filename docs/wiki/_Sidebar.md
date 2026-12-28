@@ -2,4 +2,5 @@
 - [[Getting Started]]
 - [[Cluster Guide]]
 - [[RFQ Example]]
+- [[Auction Example]]
 - [[Releases and Versioning]]

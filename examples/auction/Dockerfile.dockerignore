@@ -1,0 +1,6 @@
+*
+!Cargo.toml
+!rust-toolchain.toml
+!crates
+!examples/auction
+examples/auction/target
