@@ -83,15 +83,24 @@ fn print(mode: &str, run: &Run, report: &Report) {
         std::thread::available_parallelism().map_or(0, usize::from),
     );
     println!("  throughput  {:>12.0} commands/s", report.commands_per_sec);
-    println!("  mean        {:>12.1} us", report.latency.mean() / 1e3);
+    // Payload only, one way: headers, replication and the echo are not counted.
+    let megabytes_per_sec = report.commands_per_sec * run.payload_length as f64 / 1e6;
+    println!("  data        {megabytes_per_sec:>12.1} MB/s");
+    let latency = &report.latency;
+    let (mean, std_dev) = (latency.mean(), latency.std_dev());
+    let min = latency.min().unwrap_or(0);
+    println!("  mean        {:>12.1} us", mean / 1e3);
+    println!("  std dev     {:>12.1} us", std_dev / 1e3);
+    println!("  std dev/mean{:>12.2}", std_dev / mean);
+    println!("  min         {:>12.1} us", min as f64 / 1e3);
     let mut toml = format!(
         "host = \"{}\"\ncommands = {}\npayload_length = {}\nload = \"{load}\"\n\
-         commands_per_sec = {:.0}\nmean_ns = {:.0}\n",
+         commands_per_sec = {:.0}\nmean_ns = {mean:.0}\nstd_dev_ns = {std_dev:.0}\n\
+         min_ns = {min}\n",
         host_name(),
         run.commands,
         run.payload_length,
         report.commands_per_sec,
-        report.latency.mean()
     );
     for (label, numerator, denominator) in PERCENTILES {
         match report.latency.percentile(numerator, denominator) {

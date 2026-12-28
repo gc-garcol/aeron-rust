@@ -78,6 +78,17 @@ impl Distribution {
         let sum: u128 = self.sorted.iter().map(|&s| u128::from(s)).sum();
         sum as f64 / self.sorted.len().max(1) as f64
     }
+
+    pub fn min(&self) -> Option<u64> {
+        self.sorted.first().copied()
+    }
+
+    /// Population standard deviation, in nanoseconds.
+    pub fn std_dev(&self) -> f64 {
+        let mean = self.mean();
+        let squares: f64 = self.sorted.iter().map(|&s| (s as f64 - mean).powi(2)).sum();
+        (squares / self.sorted.len().max(1) as f64).sqrt()
+    }
 }
 
 /// When the client sends commands.
@@ -372,6 +383,16 @@ mod tests {
         assert_eq!(d.percentile(1, 1), Some(1000));
         assert_eq!(d.mean(), 500.5);
         assert_eq!(Distribution::new(Vec::new()).percentile(1, 1), None);
+    }
+
+    #[test]
+    fn standard_deviation_and_minimum() {
+        let d = Distribution::new(vec![9, 2, 4, 5, 4, 7, 4, 5]);
+        assert_eq!(d.mean(), 5.0);
+        assert_eq!(d.std_dev(), 2.0);
+        assert_eq!(d.min(), Some(2));
+        let empty = Distribution::new(Vec::new());
+        assert_eq!((empty.std_dev(), empty.min()), (0.0, None));
     }
 
     #[test]

@@ -9,8 +9,8 @@ workspace shares one version and is released together under the tag `v<version>`
 ### Added
 
 - **RFQ example**: `rfq_http`, a client that takes the commands of `rfq_admin` over HTTP, for `curl`.
-- **Benchmarks**: `cluster` measures a 3-member cluster: commands per second and latency up to
-  p99.99999, for ping-pong, a window of unanswered commands or a fixed rate.
+- **Benchmarks**: `cluster` measures a 3-member cluster: commands per second, and latency with its standard
+  deviation and percentiles up to p99.99999, for ping-pong, a window of unanswered commands or a fixed rate.
 - **Auction example**: live auctions on a 3-member cluster with a trading screen, a backup and a standby. Traces, metrics
   and logs go to Tempo, Prometheus and Loki over OpenTelemetry, and k6 benchmarks it.
 
