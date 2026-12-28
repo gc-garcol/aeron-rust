@@ -3,8 +3,9 @@
 //! member restart (task 26.3; Req 22.7, 23.2, 24.4, 26.1).
 
 mod common;
+#[path = "../../../test-support/free_port.rs"]
+mod ports;
 
-use std::net::UdpSocket;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,6 +16,7 @@ use aeron_cluster::{ClientSession, Cluster, ClusteredService, ToggleState};
 use aeron_cluster_client::{AeronCluster, AeronClusterContext, EgressListener};
 use aeron_sbe::cluster::CloseReason;
 use common::Env;
+use ports::free_port;
 
 struct Echo;
 
@@ -46,14 +48,6 @@ impl ClusteredService for Echo {
     }
     fn on_role_change(&mut self, _role: Role) {}
     fn on_terminate(&mut self, _c: &mut dyn Cluster) {}
-}
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 const ELECTION_TIMEOUT: Duration = Duration::from_millis(500);

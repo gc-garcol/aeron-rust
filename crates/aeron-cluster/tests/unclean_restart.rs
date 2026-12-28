@@ -1,12 +1,13 @@
 //! A 3-member cluster restarted after an unclean shutdown: the log recordings have no stop
 //! position, as when every member was killed (archive-unclean-stop-recovery, Req 4).
 
+#[path = "../../../test-support/free_port.rs"]
+mod ports;
+
 use std::collections::HashMap;
-use std::net::UdpSocket;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use aeron_archive::catalog::DEFAULT_CAPACITY;
 use aeron_archive::Catalog;
@@ -18,6 +19,7 @@ use aeron_cluster_client::{AeronCluster, AeronClusterContext, EgressListener};
 use aeron_driver::config::prop;
 use aeron_driver::{DriverConfig, MediaDriver, Properties};
 use aeron_sbe::cluster::CloseReason;
+use ports::free_port;
 
 /// The tests start whole clusters; run them one at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -28,28 +30,6 @@ fn serial() -> MutexGuard<'static, ()> {
 
 const ELECTION_TIMEOUT: Duration = Duration::from_millis(500);
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// A free localhost UDP port below the ephemeral range, so that sockets bound to port 0
-/// (egress, replication) can never be handed one of the members' ports.
-fn free_port() -> u16 {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    const FIRST: u32 = 21_000;
-    const COUNT: u32 = 11_000;
-    if NEXT.load(Ordering::Relaxed) == 0 {
-        let seed = std::process::id().wrapping_mul(7919)
-            ^ SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(0);
-        let _ = NEXT.compare_exchange(0, 1 + seed % COUNT, Ordering::Relaxed, Ordering::Relaxed);
-    }
-    loop {
-        let port = (FIRST + NEXT.fetch_add(1, Ordering::Relaxed) % COUNT) as u16;
-        if UdpSocket::bind(("127.0.0.1", port)).is_ok() {
-            return port;
-        }
-    }
-}
 
 /// Payloads each member's service received, in order, since that member last launched.
 type Received = Arc<Mutex<HashMap<i32, Vec<Vec<u8>>>>>;

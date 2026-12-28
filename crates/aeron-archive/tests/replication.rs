@@ -2,8 +2,9 @@
 //! recordings, stop position, live merge, stop replication and errors (Req 21.1-21.4).
 
 mod common;
+#[path = "../../../test-support/free_port.rs"]
+mod ports;
 
-use std::net::UdpSocket;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -16,16 +17,9 @@ use aeron_sbe::archive::{
     StopReplicationRequest,
 };
 use common::{wait, Env, RawClient};
+use ports::free_port;
 
 const SRC_STREAM: i32 = 3001;
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 /// Source side: driver, archive with a UDP control channel, client.
 struct Source {

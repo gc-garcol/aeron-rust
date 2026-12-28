@@ -1,11 +1,14 @@
 //! Connect handshake, archive id and error mapping of `AeronArchive` (Req 20.2, 20.4).
 
 mod common;
+#[path = "../../../test-support/free_port.rs"]
+mod ports;
 
 use aeron_archive_client::{
     error_code, AeronArchive, ArchiveClientContext, ArchiveClientError, SourceLocation,
 };
 use common::Env;
+use ports::free_port;
 
 #[test]
 fn connects_and_maps_error_responses() {
@@ -58,11 +61,7 @@ fn connects_and_maps_error_responses() {
 #[test]
 fn connects_over_udp_with_a_wildcard_response_port() {
     let env = Env::new("connect-udp");
-    let port = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let control_channel = format!("aeron:udp?endpoint=localhost:{port}");
     let mut ctx = env.archive_context();
     ctx.control_channel = Some(control_channel.clone());

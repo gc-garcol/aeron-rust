@@ -1,6 +1,8 @@
 //! Consensus messages between three members over UDP through a Rust driver (Req 22.2).
 
-use std::net::UdpSocket;
+#[path = "../../../test-support/free_port.rs"]
+mod ports;
+
 use std::time::{Duration, Instant};
 
 use aeron_client::{Aeron, Context};
@@ -10,14 +12,7 @@ use aeron_cluster::consensus::{
 use aeron_cluster::{ClusterMember, ConsensusMessage, ConsensusPublisher};
 use aeron_driver::config::prop;
 use aeron_driver::{DriverConfig, MediaDriver, Properties};
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+use ports::free_port;
 
 #[test]
 fn members_exchange_consensus_messages() {

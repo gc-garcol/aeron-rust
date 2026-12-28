@@ -1,22 +1,16 @@
 //! Media driver threading modes (Req 9.1).
 
 mod common;
+#[path = "../../../test-support/free_port.rs"]
+mod ports;
 
-use std::net::UdpSocket;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aeron_client::{Aeron, Context, ExclusivePublication, Subscription};
 use aeron_driver::config::prop;
 use aeron_driver::{MediaDriver, ThreadingMode};
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+use ports::free_port;
 
 fn launch(name: &str, mode: &str) -> MediaDriver {
     let config = common::config(name, &[(prop::THREADING_MODE, mode)]);

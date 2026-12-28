@@ -1,7 +1,9 @@
 //! End-to-end: the RFQ service on a real 3-member `ClusterNode` cluster (own media drivers and
 //! archives, localhost UDP) with real `AeronCluster` clients (task 8; Req 18.4-18.6).
 
-use std::net::UdpSocket;
+#[path = "../../../test-support/free_port.rs"]
+mod ports;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -13,6 +15,7 @@ use aeron_cluster::{ClusteredService, RecordingLog, ToggleState};
 use aeron_cluster_client::{AeronCluster, AeronClusterContext, EgressListener};
 use aeron_driver::config::prop;
 use aeron_driver::{DriverConfig, MediaDriver, Properties};
+use ports::free_port;
 use rfq_example::admin::{self, AdminCommand, CorrelationIds};
 use rfq_example::protocol::*;
 use rfq_example::service::RfqService;
@@ -26,14 +29,6 @@ fn serial() -> MutexGuard<'static, ()> {
 
 const ELECTION_TIMEOUT: Duration = Duration::from_millis(500);
 const STEP_TIMEOUT: Duration = Duration::from_secs(20);
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 fn now_ms() -> i64 {
     SystemTime::now()

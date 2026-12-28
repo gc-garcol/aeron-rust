@@ -10,7 +10,9 @@
 //! Run with `cargo test -p aeron-interop --test phase3 -- --ignored --test-threads=1`.
 //! Process logs are written to `target/interop-logs/<scenario>/`.
 
-use std::net::UdpSocket;
+#[path = "../../test-support/free_port.rs"]
+mod ports;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -27,20 +29,13 @@ use aeron_interop::payload;
 use aeron_interop::process::scratch_dir;
 use aeron_interop::{JavaMain, UpstreamProcess};
 use aeron_sbe::cluster::CloseReason;
+use ports::free_port;
 
 const MEMBERS: usize = 3;
 const ECHOES: i64 = 10_000;
 /// Election and leader heartbeat timeouts of the Java members.
 const ELECTION_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECT_DEADLINE: Duration = Duration::from_secs(120);
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 /// Message length for echo `i` (8..=1000 bytes).
 fn length(i: i64) -> usize {

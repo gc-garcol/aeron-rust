@@ -1,9 +1,10 @@
 //! Replication byte equality (Property 16, Req 21.5).
 
 mod common;
+#[path = "../../../test-support/free_port.rs"]
+mod ports;
 
 use std::cell::RefCell;
-use std::net::UdpSocket;
 use std::path::Path;
 
 use aeron_archive::segment::{segment_file_base_position, segment_file_name};
@@ -14,16 +15,9 @@ use aeron_sbe::archive::{
     StartRecordingRequest2,
 };
 use common::{wait, Env, RawClient};
+use ports::free_port;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestRunner};
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 fn descriptor(dir: &Path, recording_id: i64) -> RecordingDescriptorEntry {
     Catalog::open(dir, aeron_archive::catalog::DEFAULT_CAPACITY, None, 0)

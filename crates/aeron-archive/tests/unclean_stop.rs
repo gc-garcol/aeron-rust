@@ -3,8 +3,9 @@
 //! replicated into (archive-unclean-stop-recovery, Req 1-3).
 
 mod common;
+#[path = "../../../test-support/free_port.rs"]
+mod ports;
 
-use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
 use aeron_archive::segment::list_segments;
@@ -17,6 +18,7 @@ use aeron_sbe::archive::{
     ReplayRequest, ReplicateRequest2, SourceLocation, StartRecordingRequest2, StopPositionRequest,
 };
 use common::{force_unstopped, wait, Env, RawClient};
+use ports::free_port;
 
 const STREAM: i32 = 700;
 const REPLAY_STREAM: i32 = 51;
@@ -274,14 +276,6 @@ fn repaired_recording_can_be_extended() {
         replay_all(&aeron, &mut client, recording_id, count + 30),
         expected
     );
-}
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 fn replicate(

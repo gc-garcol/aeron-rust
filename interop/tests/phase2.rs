@@ -6,8 +6,10 @@
 //! Run with `cargo test -p aeron-interop --test phase2 -- --ignored --test-threads=1`.
 //! Process logs are written to `target/interop-logs/<scenario>/`.
 
+#[path = "../../test-support/free_port.rs"]
+mod ports;
+
 use std::cell::RefCell;
-use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -22,18 +24,11 @@ use aeron_driver::{DriverConfig, MediaDriver, Properties};
 use aeron_interop::payload;
 use aeron_interop::process::{scratch_dir, wait_for_cnc};
 use aeron_interop::{JavaMain, UpstreamProcess};
+use ports::free_port;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 const MESSAGES: i64 = 2_000;
 const STREAM: i32 = 1001;
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 /// Message length cycling across the MTU (the Java helper uses the same formula).
 fn length(i: i64) -> usize {

@@ -1,8 +1,9 @@
 //! Manual multi-destination-cast: add/remove destination commands (Req 10.5).
 
 mod common;
+#[path = "../../../test-support/free_port.rs"]
+mod ports;
 
-use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
 use aeron_agrona::{AgentRunner, ManyToOneRingBuffer, RingBuffer, YieldingIdleStrategy};
@@ -11,14 +12,7 @@ use aeron_driver::config::prop;
 use aeron_driver::DriverConductor;
 use aeron_protocol::cnc::{CncFile, CNC_FILE};
 use aeron_protocol::command::{event, ControlMessage, DestinationMessage};
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+use ports::free_port;
 
 fn wait_for(mut cond: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);

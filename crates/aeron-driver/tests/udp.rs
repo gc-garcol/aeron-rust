@@ -2,6 +2,8 @@
 //! (Req 10.1-10.4, 10.6, 13.5).
 
 mod common;
+#[path = "../../../test-support/free_port.rs"]
+mod ports;
 
 use std::cell::RefCell;
 use std::net::{SocketAddr, UdpSocket};
@@ -15,6 +17,7 @@ use aeron_driver::config::prop;
 use aeron_driver::wire;
 use aeron_driver::DriverConductor;
 use aeron_protocol::frame::{rttm, setup, Frame, FrameCodec};
+use ports::free_port;
 
 struct Driver {
     runner: AgentRunner,
@@ -48,14 +51,6 @@ impl Drop for Driver {
         self.runner.close();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
-}
-
-fn free_port() -> u16 {
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 fn wait_for(mut cond: impl FnMut() -> bool) {

@@ -2,6 +2,8 @@
 //! (Req 10.1, 10.4, 13.5).
 
 mod common;
+#[path = "../../../test-support/free_port.rs"]
+mod ports;
 
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
@@ -11,6 +13,7 @@ use aeron_client::{Aeron, Context, OfferResult};
 use aeron_driver::wire;
 use aeron_driver::DriverConductor;
 use aeron_protocol::frame::{rttm, Frame, FrameCodec};
+use ports::free_port;
 
 struct Driver {
     runner: AgentRunner,
@@ -236,11 +239,7 @@ fn unicast_setup_data_heartbeat_rttm_and_flow_control() {
 fn dynamic_mdc_sends_to_receivers_registered_by_status_messages() {
     let driver = Driver::start("sender-mdc");
     let aeron = driver.connect();
-    let control_port = UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let control_port = free_port();
     let control: SocketAddr = format!("127.0.0.1:{control_port}").parse().unwrap();
     let channel = format!("aeron:udp?control={control}|control-mode=dynamic|term-length=64k");
     let mut publication = aeron.add_exclusive_publication(&channel, 11).unwrap();
@@ -275,11 +274,7 @@ fn dynamic_mdc_sends_to_receivers_registered_by_status_messages() {
 fn min_flow_control_waits_for_group_min_size() {
     let driver = Driver::start("sender-min-fc");
     let aeron = driver.connect();
-    let control_port = UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let control_port = free_port();
     let control: SocketAddr = format!("127.0.0.1:{control_port}").parse().unwrap();
     let channel =
         format!("aeron:udp?control={control}|control-mode=dynamic|term-length=64k|fc=min,g:/2");

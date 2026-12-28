@@ -1,6 +1,8 @@
 //! Loss detection, NAKs and retransmission (Req 13.1-13.4).
 
 mod common;
+#[path = "../../../test-support/free_port.rs"]
+mod ports;
 
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
@@ -12,6 +14,7 @@ use aeron_driver::system_counters;
 use aeron_driver::wire;
 use aeron_driver::DriverConductor;
 use aeron_protocol::frame::{data, nak, setup, Frame, FrameCodec};
+use ports::free_port;
 
 const SESSION: i32 = 99;
 const TERM_ID: i32 = 3;
@@ -51,10 +54,7 @@ impl Drop for Driver {
 }
 
 fn free_addr() -> SocketAddr {
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
+    SocketAddr::from(([127, 0, 0, 1], free_port()))
 }
 
 fn data_frame(stream_id: i32, term_offset: i32, payload: &[u8]) -> Vec<u8> {

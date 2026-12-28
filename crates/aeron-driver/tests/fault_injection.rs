@@ -2,9 +2,11 @@
 //! test send filter; subscriptions must receive every message in order (Req 13.6, 28.3).
 
 mod common;
+#[path = "../../../test-support/free_port.rs"]
+mod ports;
 
 use std::cell::RefCell;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,6 +16,7 @@ use aeron_client::{Aeron, Context, FragmentAssembler, Header, OfferResult};
 use aeron_driver::config::prop;
 use aeron_driver::sender::SendFilter;
 use aeron_driver::DriverConductor;
+use ports::free_port;
 
 /// Seeded loss / duplication / reordering of datagrams.
 #[derive(Debug)]
@@ -96,11 +99,7 @@ fn run(name: &str, network: Arc<FaultyNetwork>, channel_extra: &str, count: usiz
     ctx.idle_sleep = Duration::from_millis(1);
     ctx.driver_timeout = Duration::from_secs(5);
     let aeron = Aeron::connect(ctx).unwrap();
-    let port = UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let channel = format!("aeron:udp?endpoint=127.0.0.1:{port}|term-length=64k{channel_extra}");
     let subscription = aeron.add_subscription(&channel, 77).unwrap();
     let mut publication = aeron.add_exclusive_publication(&channel, 77).unwrap();
