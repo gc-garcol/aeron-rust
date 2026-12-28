@@ -6,6 +6,23 @@ workspace shares one version and is released together under the tag `v<version>`
 
 ## [Unreleased]
 
+### Added
+
+- **Cluster**: `ClusterBackup`, a port of upstream's: copies snapshots and the committed log of a
+  cluster and follows them, for a listener to read too. Members answer its queries. Not checked
+  against a Java cluster yet.
+- **Cluster**: `restore_member` builds a member from a backup, to replace a lost one or to start a
+  new cluster.
+- **Backup example**: `rfq_backup`, `rfq_restore` and `rfq_standby` for the cluster of the RFQ
+  example. The standby can take over; it is a design of this project, not a port.
+
+### Fixed
+
+- **Cluster**: a new leader takes no requests before it applied its log. Before, a client that
+  connected during the election could get a session id that had been used already.
+- **Cluster**: a member elected again soon after it led can write the log. Before, its earlier log
+  publication could still be in the driver, and nothing was committed until the next election.
+
 ## [0.2.3] - 2026-12-28
 
 ### Fixed

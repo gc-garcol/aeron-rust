@@ -202,3 +202,8 @@ The port fixes several upstream issues:
 - instruments are listed in CUSIP order.
 
 See the [example README](https://github.com/gc-garcol/aeron-rust/tree/main/examples/rfq#differences-from-upstream).
+
+## Backup and standby
+
+The [backup example](https://github.com/gc-garcol/aeron-rust/tree/main/examples/backup) backs up this cluster, builds
+new members from the backup, and runs a standby that can take over. See also the [[Cluster Guide]].

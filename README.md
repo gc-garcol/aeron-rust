@@ -9,7 +9,7 @@ Behaviour follows upstream; the internal APIs are Rust, not a line-by-line trans
 
 - **Transport**: Media Driver and client, over IPC and UDP unicast/multicast.
 - **Archive**: record, replay and replicate streams.
-- **Cluster**: replicated services on Raft, with elections, snapshots, restart and failover.
+- **Cluster**: replicated services on Raft, with elections, snapshots, restart, failover and backup.
 
 ![Dashboard of the RFQ example after its leader was killed and started again](docs/images/cluster-dashboard.png)
 
@@ -39,6 +39,9 @@ To send commands, run the client and type `help`:
 ```sh
 cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_admin -- --user 500
 ```
+
+To back up this cluster, build a new member from the backup, or run a standby that can take over, see the
+[backup example](examples/backup).
 
 For the smallest possible cluster, there is also an echo service:
 
@@ -97,6 +100,7 @@ Task-level detail: [`specs/aeron-rust-port/tasks.md`](specs/aeron-rust-port/task
 | `crates/aeron-archive`, `aeron-archive-client` | Archive and its client |
 | `crates/aeron-cluster`, `aeron-cluster-client` | Consensus module, cluster node, service container, cluster client |
 | `examples/rfq` | Request-For-Quote server on a 3-member cluster, with a dashboard |
+| `examples/backup` | Backup, new members from a backup, and a standby for that cluster |
 | `interop/` | Interop suites and fixtures against upstream Aeron |
 | `specs/` | Requirements, design and task lists |
 
@@ -105,7 +109,7 @@ Task-level detail: [`specs/aeron-rust-port/tasks.md`](specs/aeron-rust-port/task
 The toolchain is pinned in `rust-toolchain.toml`.
 
 ```sh
-scripts/gate.sh             # fmt, clippy -D warnings, build and tests, for the workspace and the example
+scripts/gate.sh             # fmt, clippy -D warnings, build and tests, for the workspace and the examples
 scripts/gate.sh --interop   # also the interop suites; needs Java and downloads upstream 1.53.0
 scripts/release.sh X.Y.Z    # maintainers: version, changelog, gate, tag, push
 ```

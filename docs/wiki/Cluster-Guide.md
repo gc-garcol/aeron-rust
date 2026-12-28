@@ -115,6 +115,47 @@ loop { cluster.poll_egress(&mut Replies); }             // also sends keepalives
 The client follows leader changes on its own (`on_new_leader`). A request in flight during a leader
 change can be lost: make requests idempotent, or resend those without a reply.
 
+## 4. Back up the cluster
+
+This part is newer than `v0.2.3`: use the `main` branch until the next release.
+
+`ClusterBackup` runs beside the cluster, preferably on another machine. It copies snapshots and the committed log of one
+member into its own directory, follows the log, and goes on with another member when that one fails. It is not a member:
+it does not vote, and the cluster does not wait for it.
+
+```rust
+use aeron_cluster::node::{ClusterBackup, ClusterBackupConfig};
+
+let config = ClusterBackupConfig::new(
+    "host0:20211,host1:20221,host2:20231", // consensus endpoints of the members
+    "/data/backup".as_ref(),               // the backup's directory
+    "backup:20241",                        // where members answer
+    "backup:20243",                        // where they send the log; a fixed port
+);
+let backup = ClusterBackup::launch(config);
+println!("{:?}", backup.status());
+```
+
+It looks for new snapshots every `backup_interval`, one hour by default.
+
+`restore_member` builds a member from the directory of a stopped backup:
+
+```rust
+aeron_cluster::node::restore_member("/data/backup".as_ref(), "/data/member-1".as_ref())?;
+```
+
+Launch that member's `ClusterNode` with `fresh = false`; the default, `true`, deletes the directory first. Cluster
+membership is fixed, as in Aeron 1.53, so this is for two cases:
+
+| Case | What to do |
+|------|------------|
+| One member lost its files | Restore it with its old id and addresses, while the others run and have a leader |
+| All members are lost, or you want a copy of the cluster | Restore every member before starting any. Commands committed after the end of the backup are lost |
+
+The [backup example](https://github.com/gc-garcol/aeron-rust/tree/main/examples/backup) does all this for the
+[[RFQ Example]]. It also has a standby, which applies the copied log to a service and can take over. That is a design of
+this project: Aeron's own Cluster Standby is a commercial product and is not ported.
+
 ## Interoperability
 
 Rust and Java clients work with Rust and Java clusters (10,000 echo pairs in each direction are
