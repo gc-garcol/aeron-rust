@@ -6,6 +6,8 @@ workspace shares one version and is released together under the tag `v<version>`
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
 ### Added
 
 - **Cluster**: `ClusterBackup`, a port of upstream's: copies snapshots and the committed log of a
@@ -109,7 +111,8 @@ First release: all three phases of the port, interoperable with upstream Aeron `
   `AeronCluster` client.
 - Interop suites against Java/C Aeron `1.53.0` for every phase, run in CI.
 
-[Unreleased]: https://github.com/gc-garcol/aeron-rust/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/gc-garcol/aeron-rust/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/gc-garcol/aeron-rust/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/gc-garcol/aeron-rust/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/gc-garcol/aeron-rust/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/gc-garcol/aeron-rust/compare/v0.2.0...v0.2.1

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "aeron-agrona"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "memmap2",
  "thiserror",
@@ -12,7 +12,7 @@ dependencies = [
 
 [[package]]
 name = "aeron-archive"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "aeron-agrona",
  "aeron-client",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "aeron-archive-client"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "aeron-client",
  "aeron-sbe",
@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "aeron-client"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "aeron-agrona",
  "aeron-protocol",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "aeron-cluster"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "aeron-agrona",
  "aeron-archive",
@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "aeron-cluster-client"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "aeron-client",
  "aeron-sbe",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "aeron-driver"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "aeron-agrona",
  "aeron-protocol",
@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "aeron-protocol"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "aeron-agrona",
  "thiserror",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "aeron-sbe"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "roxmltree",
  "thiserror",
