@@ -1,0 +1,18 @@
+[package]
+name = "backup-example"
+description = "Cluster backup and new nodes from a backup for the RFQ example."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+# Standalone project on the crates of this checkout, like the RFQ example it backs up.
+[workspace]
+
+[dependencies]
+aeron-cluster = { path = "../../crates/aeron-cluster" }
+rfq-example = { path = "../rfq" }
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -55,6 +55,19 @@ jobs:
       - name: RFQ example on the release crates - test
         run: cargo test --manifest-path examples/rfq/release/Cargo.toml
 
+      # Backup example on the RFQ example and the crates of this checkout.
+      - name: Backup example - format
+        run: cargo fmt --manifest-path examples/backup/Cargo.toml --check
+
+      - name: Backup example - clippy
+        run: cargo clippy --manifest-path examples/backup/Cargo.toml --all-targets -- -D warnings
+
+      - name: Backup example - build
+        run: cargo build --manifest-path examples/backup/Cargo.toml
+
+      - name: Backup example - test
+        run: cargo test --manifest-path examples/backup/Cargo.toml
+
   # Phase 1 interop suite against upstream Aeron (Req 28.2, 28.4, 28.5): runs on main only,
   # fails the build on any interop failure and always uploads Rust and upstream logs.
   interop-phase1:

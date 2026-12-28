@@ -29,6 +29,13 @@ step cargo test --manifest-path "$RFQ"
 # The same example on the published release crates.
 step cargo test --manifest-path examples/rfq/release/Cargo.toml
 
+# Backup example: the same steps, on the RFQ example and the crates of this checkout.
+BACKUP=examples/backup/Cargo.toml
+step cargo fmt --manifest-path "$BACKUP" --check
+step cargo clippy --manifest-path "$BACKUP" --all-targets -- -D warnings
+step cargo build --manifest-path "$BACKUP"
+step cargo test --manifest-path "$BACKUP"
+
 if [[ "${1:-}" == "--interop" ]]; then
     step cargo test -p aeron-interop -- --ignored --test-threads=1
 fi
