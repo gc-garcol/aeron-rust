@@ -156,6 +156,28 @@ The [backup example](https://github.com/gc-garcol/aeron-rust/tree/main/examples/
 [[RFQ Example]]. It also has a standby, which applies the copied log to a service and can take over. That is a design of
 this project: Aeron's own Cluster Standby is a commercial product and is not ported.
 
+## 5. Watch the cluster
+
+This part is newer than `v0.2.3` too.
+
+`aeron-cluster-dashboard` serves a dashboard next to each member. Every page shows the whole cluster:
+
+```rust
+use aeron_cluster_dashboard::{Dashboard, DashboardConfig};
+
+let config = DashboardConfig::new(
+    "127.0.0.1:20319",                                        // where this member listens
+    "0=localhost:20319,1=localhost:20329,2=localhost:20339",  // the dashboards of all members
+);
+let dashboard = Dashboard::launch(&node, config)?; // stops when dropped
+```
+
+![Cluster dashboard](https://raw.githubusercontent.com/gc-garcol/aeron-rust/main/docs/images/core-dashboard.png)
+
+It has no login: listen on localhost or a network you trust. Options, contents and an example cluster are in its
+[README](https://github.com/gc-garcol/aeron-rust/tree/main/crates/aeron-cluster-dashboard). For your own monitoring,
+`ClusterNode::monitor()` gives the same data: `status()` and `details()`.
+
 ## Interoperability
 
 Rust and Java clients work with Rust and Java clusters (10,000 echo pairs in each direction are

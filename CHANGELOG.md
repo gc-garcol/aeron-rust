@@ -13,6 +13,11 @@ workspace shares one version and is released together under the tag `v<version>`
   against a Java cluster yet.
 - **Cluster**: `restore_member` builds a member from a backup, to replace a lost one or to start a
   new cluster.
+- **Cluster dashboard**: the crate `aeron-cluster-dashboard` serves a dashboard next to any
+  `ClusterNode`: health with reasons, members, charts of the last 15 minutes, roles, sessions,
+  terms, snapshots and errors, and optionally a button that takes a snapshot.
+- **Cluster**: `ClusterNode::details` and `ClusterNode::monitor` report progress of the members,
+  sessions, terms, snapshots, errors with their time and the longest duty cycle.
 - **Backup example**: `rfq_backup`, `rfq_restore` and `rfq_standby` for the cluster of the RFQ
   example. The standby can take over; it is a design of this project, not a port.
 

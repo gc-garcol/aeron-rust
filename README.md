@@ -11,10 +11,13 @@ Behaviour follows upstream; the internal APIs are Rust, not a line-by-line trans
 - **Archive**: record, replay and replicate streams.
 - **Cluster**: replicated services on Raft, with elections, snapshots, restart, failover and backup.
 
-![Dashboard of the RFQ example after its leader was killed and started again](docs/images/cluster-dashboard.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/core-dashboard-dark.png">
+  <img alt="Cluster dashboard after the leader was killed and started again" src="docs/images/core-dashboard.png">
+</picture>
 
-*The [RFQ example](examples/rfq)'s dashboard. Its leader, member 2, was killed; member 0 took over, and member 2 came
-back as a follower.*
+*The [cluster dashboard](crates/aeron-cluster-dashboard) while clients send messages. The leader was killed, another
+member took over, and the old leader came back as a follower.*
 
 ## Try it
 
@@ -49,6 +52,27 @@ For the smallest possible cluster, there is also an echo service:
 cargo run -p aeron-cluster --example cluster_node -- 0     # three terminals: 0, 1, 2
 cargo run -p aeron-cluster-client --example cluster_client
 ```
+
+## Watch a cluster
+
+[`aeron-cluster-dashboard`](crates/aeron-cluster-dashboard) adds the dashboard above to any `ClusterNode`: health and its
+reasons, members, throughput, lag, roles, client sessions, snapshots and errors. To see it with a cluster under load:
+
+```sh
+cargo run -p aeron-cluster-dashboard --example dashboard_node -- 0     # three terminals: 0, 1, 2
+cargo run -p aeron-cluster-dashboard --example dashboard_load
+```
+
+Open <http://localhost:20319>. In your own service:
+
+```rust
+let dashboard = Dashboard::launch(&node, DashboardConfig::new(
+    "127.0.0.1:20319",
+    "0=localhost:20319,1=localhost:20329,2=localhost:20339",
+))?;
+```
+
+It is newer than `v0.2.3`, so it is not in a release yet. The RFQ example still has its own, simpler page.
 
 ## Use it in your project
 
@@ -99,6 +123,7 @@ Task-level detail: [`specs/aeron-rust-port/tasks.md`](specs/aeron-rust-port/task
 | `crates/aeron-driver`, `aeron-client` | Media Driver and client library |
 | `crates/aeron-archive`, `aeron-archive-client` | Archive and its client |
 | `crates/aeron-cluster`, `aeron-cluster-client` | Consensus module, cluster node, service container, cluster client |
+| `crates/aeron-cluster-dashboard` | Web dashboard for cluster members |
 | `examples/rfq` | Request-For-Quote server on a 3-member cluster, with a dashboard |
 | `examples/backup` | Backup, new members from a backup, and a standby for that cluster |
 | `interop/` | Interop suites and fixtures against upstream Aeron |
