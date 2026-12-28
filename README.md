@@ -54,7 +54,7 @@ The crates are installed from GitHub, not crates.io, pinned to a
 
 ```toml
 [dependencies]
-aeron-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }
+aeron-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.3" }
 ```
 
 | To | Add |

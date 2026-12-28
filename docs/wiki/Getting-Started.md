@@ -7,8 +7,8 @@ The crates are published from GitHub, not crates.io. Pin them to a release tag
 
 ```toml
 [dependencies]
-aeron-driver = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }
-aeron-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }
+aeron-driver = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.3" }
+aeron-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.3" }
 ```
 
 Requires Rust `1.100.1` or newer.
