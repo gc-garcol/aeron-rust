@@ -72,7 +72,7 @@ let dashboard = Dashboard::launch(&node, DashboardConfig::new(
 ))?;
 ```
 
-It is newer than `v0.2.3`, so it is not in a release yet. The RFQ example still has its own, simpler page.
+The RFQ example has its own, simpler page.
 
 ## Use it in your project
 
@@ -90,6 +90,7 @@ aeron-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.3"
 | Record and replay | `aeron-archive`, `aeron-archive-client` |
 | Run a replicated service | `aeron-cluster` |
 | Call a cluster | `aeron-cluster-client` |
+| Watch a cluster in a browser | `aeron-cluster-dashboard` |
 
 ## Guides
 

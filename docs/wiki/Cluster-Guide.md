@@ -117,8 +117,6 @@ change can be lost: make requests idempotent, or resend those without a reply.
 
 ## 4. Back up the cluster
 
-This part is newer than `v0.2.3`: use the `main` branch until the next release.
-
 `ClusterBackup` runs beside the cluster, preferably on another machine. It copies snapshots and the committed log of one
 member into its own directory, follows the log, and goes on with another member when that one fails. It is not a member:
 it does not vote, and the cluster does not wait for it.
@@ -157,8 +155,6 @@ The [backup example](https://github.com/gc-garcol/aeron-rust/tree/main/examples/
 this project: Aeron's own Cluster Standby is a commercial product and is not ported.
 
 ## 5. Watch the cluster
-
-This part is newer than `v0.2.3` too.
 
 `aeron-cluster-dashboard` serves a dashboard next to each member. Every page shows the whole cluster:
 

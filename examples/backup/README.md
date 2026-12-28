@@ -3,7 +3,7 @@
 Backs up the 3-member cluster of the [RFQ example](../rfq), builds new members from the backup, and runs a standby that
 can take over.
 
-It always uses the crates in [`crates/`](../../crates) of this checkout: no release contains `ClusterBackup` yet.
+It always uses the crates in [`crates/`](../../crates) of this checkout.
 
 | Binary | What it does | Files | Ports |
 |--------|--------------|-------|-------|
