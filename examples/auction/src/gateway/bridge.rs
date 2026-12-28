@@ -13,7 +13,7 @@ use aeron_driver::config::prop;
 use aeron_driver::{DriverConfig, MediaDriver, Properties};
 use tokio::sync::oneshot;
 
-use super::follower::Step;
+use super::follower::{Step, CHECK};
 use super::{Shared, Update};
 use crate::domain::{Command, Reject};
 use crate::protocol::{Ask, Reply, Request, TraceContext};
@@ -54,12 +54,15 @@ struct Inbox<'a> {
     shared: &'a Shared,
     pending: HashMap<i64, (oneshot::Sender<Answer>, Instant)>,
     ask: Option<i64>,
+    check: bool,
 }
 
 impl Inbox<'_> {
     fn step(&mut self, step: Step) {
-        if let Step::Ask { after } = step {
-            self.ask = Some(after);
+        match step {
+            Step::Ask { after } => self.ask = Some(after),
+            Step::Check => self.check = true,
+            Step::Nothing | Step::Changed | Step::Loaded => {}
         }
     }
 
@@ -208,6 +211,7 @@ fn serve(
         shared,
         pending: HashMap::new(),
         ask: Some(0),
+        check: false,
     };
     // Its events may have been missed while there was no session.
     shared.follower().restart();
@@ -227,6 +231,18 @@ fn serve(
             if offer(cluster, &request) {
                 shared.follower().asked(*correlation, now);
                 inbox.ask = None;
+                work += 1;
+            }
+        }
+        if std::mem::take(&mut inbox.check) {
+            *correlation += 1;
+            let request = Request {
+                correlation: *correlation,
+                trace: TraceContext::default(),
+                ask: Ask::Sync { after: CHECK },
+            };
+            // Under back pressure the next check does it.
+            if offer(cluster, &request) {
                 work += 1;
             }
         }

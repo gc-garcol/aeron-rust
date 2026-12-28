@@ -6,11 +6,11 @@ screen. With distributed traces, metrics and logs, a backup and a standby, and a
 ![The trading screen](../../docs/images/auction.png)
 
 ```text
-browsers ── HTTP, WebSocket ── auction_gateway ── Aeron Cluster ──┬── auction_node 0
-                                                                  ├── auction_node 1
-                                                                  ├── auction_node 2
-                                                    copies the log ├── auction_backup
-                                                                  └── auction_standby
+browsers ── HTTP, WebSocket ── auction_gateway ── ingress ─> Aeron Cluster: auction_node 0, 1, 2
+                                               <─ egress ──        │
+                                                                   │ log, from any member
+                                                                   ├──> auction_backup
+                                                                   └──> auction_standby
 every program ── OTLP ── OpenTelemetry Collector ──┬── Tempo       traces
                                                    ├── Prometheus  metrics
                                                    └── Loki        logs ── all shown in Grafana
@@ -194,4 +194,5 @@ Every member keeps about two thirds of a core busy even without load, because it
 | [`observability/`](observability) | Collector, Tempo, Loki, Prometheus and Grafana |
 
 Messages to clients are best effort in Aeron Cluster, so every change has a number. When the gateway misses one, or the
-leader changes, it loads the state again.
+leader changes, it loads the state again. It also asks for the last number every second: when the last change is the one
+that is missing, no later one shows the gap. This adds one small message per second to the cluster log.

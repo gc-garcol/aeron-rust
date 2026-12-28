@@ -34,18 +34,27 @@ docker compose up -d
 
 ```mermaid
 flowchart LR
-    B[Browsers] -- HTTP, WebSocket --> G[auction_gateway]
-    G -- ingress --> N0[auction_node 0]
-    N0 -- log --> N1[auction_node 1]
-    N0 -- log --> N2[auction_node 2]
-    N0 -. copies the log .-> K[auction_backup]
-    N0 -. copies the log .-> S[auction_standby]
+    B[Browsers] -- "HTTP: commands" --> G[auction_gateway]
+    G -. "WebSocket: every change" .-> B
+    G -- "ingress: commands, sync" --> L
+    L -. "egress: replies, events, state" .-> G
+    subgraph C[Aeron Cluster]
+        L[auction_node: leader]
+        F1[auction_node: follower]
+        F2[auction_node: follower]
+        L -- log --> F1
+        L -- log --> F2
+    end
+    C -- "log, from any member" --> K[auction_backup]
+    C -- "log, from any member" --> S[auction_standby]
 ```
 
 - The rules are a state machine without I/O. Bids are ordered by the cluster log, and auctions end on cluster timers.
-- The gateway has one cluster session. It keeps a copy of the auctions for reading and sends every change to the pages.
-- Messages to clients are best effort, so every change has a number. When one is missing, or the leader changes, the
-  gateway loads the state again.
+- Any of the three nodes can be the leader. Only the leader sends egress.
+- The gateway has one cluster session. Over its egress come the replies to its commands, and an event for every change. It
+  keeps a copy of the auctions for reading and sends every change to the pages.
+- Egress is best effort, so every change has a number. When one is missing, or the leader changes, the gateway
+  loads the state again. It also asks for the last number every second, in case the last change is the one missing.
 
 ## Traces, metrics and logs
 

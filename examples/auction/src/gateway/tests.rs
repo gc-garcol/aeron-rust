@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use super::follower::{Follower, Step};
+use super::follower::{Follower, Step, CHECK, CHECK_INTERVAL};
 use super::*;
 use crate::domain::{Engine, MIN_DURATION_MS};
 use crate::protocol::{Reply, AUCTIONS_PER_PAGE, BIDS_PER_MESSAGE};
@@ -175,5 +175,46 @@ fn a_lost_end_of_page_times_out() {
     assert_eq!(
         f.on_time(now + Duration::from_secs(4)),
         Step::Ask { after: 0 }
+    );
+}
+
+#[test]
+fn a_check_finds_a_lost_last_event() {
+    let now = Instant::now();
+    let later = now + CHECK_INTERVAL;
+    let mut engine = busy_engine();
+    let mut f = Follower::default();
+    assert_eq!(f.on_time(now), Step::Nothing, "nothing to check yet");
+    load(&mut f, &mut engine, |_| Vec::new());
+    assert_eq!(f.on_time(now), Step::Check);
+    assert_eq!(f.on_time(now), Step::Nothing, "once per interval");
+    let check = |f: &mut Follower, e: &Engine| deliver_all(f, page(e, 1_000, CHECK));
+    assert_eq!(check(&mut f, &engine), Step::Nothing, "up to date");
+
+    // No event follows this one, so there is no gap to notice.
+    bid(&mut engine, 1, 1);
+    assert_eq!(f.on_time(later), Step::Check);
+    assert_eq!(check(&mut f, &engine), Step::Ask { after: 0 });
+    load(&mut f, &mut engine, |_| Vec::new());
+    assert_eq!(f.auctions(), &engine.auctions);
+}
+
+#[test]
+fn a_check_does_not_disturb_loading() {
+    let now = Instant::now();
+    let mut engine = busy_engine();
+    let mut f = Follower::default();
+    load(&mut f, &mut engine, |_| Vec::new());
+    f.restart();
+    f.asked(1, now);
+    assert_eq!(f.on_time(now), Step::Nothing);
+    // The answer to a check sent before.
+    assert_eq!(
+        deliver_all(&mut f, page(&engine, 1_000, CHECK)),
+        Step::Nothing
+    );
+    assert_eq!(
+        deliver_all(&mut f, page(&engine, 1, 0)),
+        Step::Ask { after: 20 }
     );
 }

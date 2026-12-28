@@ -2,7 +2,8 @@
 //!
 //! Egress is best effort, so a message may be missing, above all around a change of the leader.
 //! Every event has a number; after a gap the copy is loaded again. Until that is done the old copy
-//! is still served.
+//! is still served. When the last event is missing there is no gap to see, so the follower also checks
+//! the number of the last event from time to time.
 
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,10 @@ use crate::domain::{Auction, Auctions, Bid, Event};
 
 /// How long a page may take.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Time between two checks for a lost last event.
+pub const CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// A check asks for the page after this id, which is empty but has the number of the last event.
+pub const CHECK: i64 = i64::MAX;
 
 /// What the caller has to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +28,8 @@ pub enum Step {
     Ask {
         after: i64,
     },
+    /// Ask for the page after [`CHECK`], without a call to [`Follower::asked`].
+    Check,
 }
 
 struct Loading {
@@ -39,6 +46,7 @@ pub struct Follower {
     auctions: Auctions,
     seq: Option<u64>,
     loading: Option<Loading>,
+    checked: Option<Instant>,
 }
 
 impl Follower {
@@ -73,6 +81,12 @@ impl Follower {
     pub fn on_time(&mut self, now: Instant) -> Step {
         match &self.loading {
             Some(l) if now >= l.deadline => self.restart(),
+            None if self.is_loaded()
+                && self.checked.is_none_or(|at| now - at >= CHECK_INTERVAL) =>
+            {
+                self.checked = Some(now);
+                Step::Check
+            }
             _ => Step::Nothing,
         }
     }
@@ -113,7 +127,11 @@ impl Follower {
 
     pub fn on_page(&mut self, correlation: i64, seq: u64, messages: u32, next: i64) -> Step {
         let Some(l) = &mut self.loading else {
-            return Step::Nothing;
+            // The answer to a check. Messages arrive in order, so newer events were lost.
+            return match self.seq {
+                Some(s) if seq > s => self.restart(),
+                _ => Step::Nothing,
+            };
         };
         if l.correlation != correlation {
             return Step::Nothing;
