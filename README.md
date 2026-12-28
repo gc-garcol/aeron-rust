@@ -1,52 +1,53 @@
 # aeron-rust
 
-A Rust port of [Aeron](https://github.com/aeron-io/aeron) (Transport, Archive and Cluster), interoperable with
-upstream Aeron `1.53.0` at the wire-protocol and file-format level. Internal APIs follow Rust idioms; it is not a
-line-by-line translation.
+[![CI](https://github.com/gc-garcol/aeron-rust/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gc-garcol/aeron-rust/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/gc-garcol/aeron-rust)](https://github.com/gc-garcol/aeron-rust/releases)
 
-> [!TIP]
-> **📘 Guides** — start here
->
-> | Guide | What it covers |
-> |-------|----------------|
-> | 🚀 **[Getting Started](https://github.com/gc-garcol/aeron-rust/wiki/Getting-Started)** | Add the crates, run a media driver, publish and subscribe |
-> | 🗳️ **[Cluster Guide](https://github.com/gc-garcol/aeron-rust/wiki/Cluster-Guide)** | Write a replicated service, run `ClusterNode` members, connect with `AeronCluster` |
-> | 💱 **[RFQ Example](https://github.com/gc-garcol/aeron-rust/wiki/RFQ-Example)** | A complete replicated RFQ server: run it, use the admin client, see how it is built |
-> | 🏷️ **[Releases and Versioning](https://github.com/gc-garcol/aeron-rust/wiki/Releases-and-Versioning)** | Version policy, upgrading, cutting a release |
->
-> Wiki sources live in [`docs/wiki`](docs/wiki).
+A Rust port of [Aeron](https://github.com/aeron-io/aeron): Transport, Archive and Cluster. It interoperates with
+upstream Aeron `1.53.0` at the wire-protocol and file-format level, so Rust and Java processes can talk to each other.
+Behaviour follows upstream; the internal APIs are Rust, not a line-by-line translation.
 
-## Status
+- **Transport**: Media Driver and client, over IPC and UDP unicast/multicast.
+- **Archive**: record, replay and replicate streams.
+- **Cluster**: replicated services on Raft, with elections, snapshots, restart and failover.
 
-| Phase | Scope | Status |
-|-------|-------|--------|
-| 1. Transport | Agrona primitives, wire protocol, Media Driver, client | ✅ Complete (interop gate passed) |
-| 2. Archive | Recording, replay, catalog, replication, archive client | ✅ Complete (interop gate passed) |
-| 3. Cluster | Consensus, election, log replication, snapshots, services, cluster client | ✅ Complete (interop gate passed) |
+![Dashboard of the RFQ example after its leader was killed and started again](docs/images/cluster-dashboard.png)
 
-Phase 3 highlights:
+*The [RFQ example](examples/rfq)'s dashboard. Its leader, member 2, was killed; member 0 took over, and member 2 came
+back as a follower.*
 
-- ✅ Election, log replication and commit, deterministic simulation (Properties 17-20)
-- ✅ Clustered service container, snapshots and recovery (Property 21), session management
-- ✅ `AeronCluster` client; interop: Rust client ↔ Java cluster, CI job
-- ✅ Networked Rust cluster node (`ClusterNode`): archive-backed log, failover, restart, snapshots
-- ✅ Interop: 10,000 echoes Rust client ↔ Java cluster and Java client ↔ Rust cluster; leader stop,
-  restart and partition scenarios
-- ✅ Phase 3 gate (27): all tests and the Phase 1-3 interop suites pass in CI
+## Try it
 
-Task-level detail: [`specs/aeron-rust-port/tasks.md`](specs/aeron-rust-port/tasks.md).
+A 3-member cluster with a dashboard, on one machine. You need Rust `1.100.1` or newer. Run each member in its own
+terminal, from the repository root:
 
-**RFQ example** ([`examples/rfq`](examples/rfq), spec [`specs/rfq-example`](specs/rfq-example/tasks.md)): port of the
-Aeron cookbook RFQ server on the `v0.2.2` release crates. ✅ Complete: codec, engine, clustered service with snapshots, `rfq_node`/`rfq_admin`, 143 tests including end-to-end on a real 3-member cluster.
+```sh
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 0
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 1
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 2
+```
 
-**Archive unclean-stop recovery**: the Archive repairs recordings left without a stop position by a crash, so a
-restarted cluster can extend and replicate its log. ✅ Complete: segment walk that refuses an incomplete last fragment,
-`Catalog::refresh_catalog` at Archive start, unit/property/integration tests and a 3-member unclean-restart test.
+1. Open <http://localhost:20219>. Members 1 and 2 serve the same page on ports `20229` and `20239`.
+2. Stop the leader with Ctrl-C and watch another member take over.
+3. Start it again and watch it catch up and rejoin.
 
-## Usage
+To send commands, run the client and type `help`:
 
-The crates are installed from GitHub (not crates.io), pinned to a [release](https://github.com/gc-garcol/aeron-rust/releases) tag.
-Requires Rust `1.100.1` or newer.
+```sh
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_admin -- --user 500
+```
+
+For the smallest possible cluster, there is also an echo service:
+
+```sh
+cargo run -p aeron-cluster --example cluster_node -- 0     # three terminals: 0, 1, 2
+cargo run -p aeron-cluster-client --example cluster_client
+```
+
+## Use it in your project
+
+The crates are installed from GitHub, not crates.io, pinned to a
+[release](https://github.com/gc-garcol/aeron-rust/releases) tag:
 
 ```toml
 [dependencies]
@@ -55,46 +56,59 @@ aeron-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2"
 
 | To | Add |
 |----|-----|
-| Publish/subscribe | `aeron-client` (+ `aeron-driver` to embed the media driver) |
+| Publish and subscribe | `aeron-client`, and `aeron-driver` to embed the Media Driver |
 | Record and replay | `aeron-archive`, `aeron-archive-client` |
 | Run a replicated service | `aeron-cluster` |
 | Call a cluster | `aeron-cluster-client` |
 
-**Cluster quick start**: a 3-member echo cluster and a client, all local:
+## Guides
 
-```sh
-cargo run -p aeron-cluster --example cluster_node -- 0     # three terminals: 0, 1, 2
-cargo run -p aeron-cluster-client --example cluster_client
-```
+| Guide | What it covers |
+|-------|----------------|
+| [Getting Started](https://github.com/gc-garcol/aeron-rust/wiki/Getting-Started) | Add the crates, run a Media Driver, publish and subscribe |
+| [Cluster Guide](https://github.com/gc-garcol/aeron-rust/wiki/Cluster-Guide) | Write a replicated service, run `ClusterNode` members, connect with `AeronCluster` |
+| [RFQ Example](https://github.com/gc-garcol/aeron-rust/wiki/RFQ-Example) | A complete replicated server: run it, use the client, see how it is built |
+| [Releases and Versioning](https://github.com/gc-garcol/aeron-rust/wiki/Releases-and-Versioning) | Version policy, upgrading, cutting a release |
 
-## Versioning
+The wiki is generated from [`docs/wiki`](docs/wiki).
 
-All crates share one version, released as tag `vX.Y.Z` ([SemVer](https://semver.org); `0.x` minors may break).
-Changes: [CHANGELOG](CHANGELOG.md). Maintainers release with `scripts/release.sh X.Y.Z`
-([details](https://github.com/gc-garcol/aeron-rust/wiki/Releases-and-Versioning)).
+## Status
 
-## Layout
+All three phases of the port are complete. The project is still `0.x`: a minor release may break APIs. See the
+[changelog](CHANGELOG.md).
+
+| Phase | Scope | Checked against upstream in CI |
+|-------|-------|--------------------------------|
+| 1. Transport | Shared-memory primitives, wire protocol, Media Driver, client | Rust and upstream drivers and clients exchanging streams |
+| 2. Archive | Recording, replay, catalog, replication, archive client | Java `ArchiveTool` on a Rust archive; Rust and Java clients on each other's archives |
+| 3. Cluster | Elections, log replication, snapshots, services, cluster client | Rust client on a Java cluster and Java client on a Rust cluster; leader stop, member restart, partition |
+
+Task-level detail: [`specs/aeron-rust-port/tasks.md`](specs/aeron-rust-port/tasks.md).
+
+## Repository layout
 
 | Path | Contents |
 |------|----------|
 | `crates/aeron-agrona`, `aeron-protocol`, `aeron-sbe` | Shared-memory primitives, frame codecs, SBE codecs |
 | `crates/aeron-driver`, `aeron-client` | Media Driver and client library |
-| `crates/aeron-archive`, `aeron-archive-client` | Archive and archive client |
+| `crates/aeron-archive`, `aeron-archive-client` | Archive and its client |
 | `crates/aeron-cluster`, `aeron-cluster-client` | Consensus module, cluster node, service container, cluster client |
+| `examples/rfq` | Request-For-Quote server on a 3-member cluster, with a dashboard |
 | `interop/` | Interop suites and fixtures against upstream Aeron |
-| `specs/` | Requirements, design and task list |
+| `specs/` | Requirements, design and task lists |
 
-## Build and test
+## Develop
 
-Requires Rust `1.100.1` (pinned in `rust-toolchain.toml`).
+The toolchain is pinned in `rust-toolchain.toml`.
 
 ```sh
-scripts/gate.sh                       # fmt, clippy -D warnings, build, tests
-cargo test -p aeron-interop --test phase3 -- --ignored --test-threads=1   # interop (needs Java)
+scripts/gate.sh             # fmt, clippy -D warnings, build and tests, for the workspace and the example
+scripts/gate.sh --interop   # also the interop suites; needs Java and downloads upstream 1.53.0
+scripts/release.sh X.Y.Z    # maintainers: version, changelog, gate, tag, push
 ```
 
-The interop suites download the upstream `1.53.0` jar on first run.
+[`AGENTS.md`](AGENTS.md) describes the workflow and conventions.
 
 ## License
 
-TBD.
+The crates declare `Apache-2.0`. A `LICENSE` file has not been added yet.

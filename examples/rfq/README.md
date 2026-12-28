@@ -32,6 +32,14 @@ cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 1
 cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 2
 ```
 
+Open the dashboard on <http://localhost:20219>. Stop a member with Ctrl-C and start it again to see an election and the
+member catching up.
+
+![Dashboard after the leader was killed and started again](../../docs/images/cluster-dashboard.png)
+
+Every member serves the same page, so it stays available on ports `20229` and `20239` when member 0 is down. It polls
+each member's status, `http://localhost:202m9/status` (JSON). It is read-only and reachable from this machine only.
+
 Then one admin client per user:
 
 ```sh
@@ -60,7 +68,7 @@ Each member keeps its files in `target/rfq-example/member-<id>`. Delete that dir
 
 | Binary | Ports | Options |
 |--------|-------|---------|
-| `rfq_node <0-2>` | `202m0..202m4` for member `m` (ingress, consensus, log, catch-up, archive) | none |
+| `rfq_node <0-2>` | `202m0..202m4` for member `m` (ingress, consensus, log, catch-up, archive), TCP `202m9` (dashboard) | none |
 | `rfq_admin` | ephemeral egress port, embedded media driver | `--user <id>` (or `USER_ID`), `--endpoints <id=host:port,...>` |
 
 ## Layout
@@ -73,6 +81,7 @@ Each member keeps its files in `target/rfq-example/member-<id>`. Delete that dir
 | `src/service.rs` | `RfqService`: the `ClusteredService` that decodes ingress, runs the engine and applies its effects |
 | `src/snapshot.rs` | Snapshot format (`RFQSNAP1`) and restore validation |
 | `src/admin.rs` | Command-line parsing and egress formatting for `rfq_admin` |
+| `src/dashboard.rs`, `src/dashboard.html` | Cluster dashboard and member status over HTTP, with `std` only |
 | `src/bin/` | `rfq_node`, `rfq_admin` |
 
 ## Tests
@@ -88,6 +97,7 @@ The tests cover:
 - `proptest` properties (at least 100 cases each) against an independent oracle, including round-trip, robustness,
   validation order, determinism and snapshot round-trip;
 - service tests on a fake cluster;
+- dashboard tests over HTTP;
 - end-to-end tests on a real 3-member cluster: happy path, expiry, snapshot plus full restart, and leader failover.
 
 `scripts/gate.sh` runs fmt, clippy and the tests for this example as well as the workspace.

@@ -7,7 +7,7 @@ release crates:
 - a hand-written SBE protocol;
 - a deterministic domain engine;
 - a `ClusteredService` with timers and snapshots;
-- a node binary and an interactive client;
+- a node binary, an interactive client and a cluster dashboard;
 - end-to-end tests on a real 3-member cluster.
 
 Source: [`examples/rfq`](https://github.com/gc-garcol/aeron-rust/tree/main/examples/rfq). The specification is in
@@ -63,13 +63,29 @@ Each member prints its role every 2 seconds:
 member 1: Some(Leader) term=1 leader=Some(1) commit=96 sessions=0 snapshots=0
 ```
 
-- Member `m` listens on ports `202m0`-`202m4`, so the cluster can run next to the `cluster_node` example (`201m*`).
+- Member `m` listens on UDP ports `202m0`-`202m4` and serves the dashboard on TCP port `202m9`, so the cluster can run next to the `cluster_node` example (`201m*`).
 - Each member keeps its log, archive and snapshots in `target/rfq-example/member-<m>` and resumes from them on
   restart.
 - Delete `target/rfq-example` to start from an empty state.
 - Commands in the node terminal:
   - `snapshot` takes a cluster snapshot (send it to the leader);
   - `exit` stops the member.
+
+### Dashboard
+
+Open <http://localhost:20219> (or `20229`, `20239`: every member serves the same page).
+
+![Dashboard after the leader was killed and started again](https://raw.githubusercontent.com/gc-garcol/aeron-rust/main/docs/images/cluster-dashboard.png)
+
+| Part | Shows |
+|------|-------|
+| Health | `Healthy`; `Degraded` (a leader, but not every member follows it); `Electing a leader`; `No quorum` |
+| Member cards | Role, term, leader, election state, commit and log positions, sessions, snapshots, last error |
+| Roles | Who led, followed, was in an election or was down over the last 2 minutes |
+| Events | Role changes, members stopping and starting, snapshots |
+
+The history starts when the page is opened. The page only reads: it polls `http://localhost:202m9/status`, a JSON
+object, on every member. The port is bound to `127.0.0.1` and answers localhost pages only.
 
 ## Using the admin client
 
@@ -155,7 +171,7 @@ To write your own service the same way, see the [[Cluster Guide]].
 cargo test --manifest-path examples/rfq/Cargo.toml
 ```
 
-143 tests:
+151 tests:
 
 | Area | Tests |
 |------|-------|
@@ -163,6 +179,7 @@ cargo test --manifest-path examples/rfq/Cargo.toml
 | Engine | 61, covering every result code plus `proptest` properties against an independent oracle |
 | Service | 23, covering effect routing, snapshot round-trip and determinism across leader and followers |
 | Admin and node | 16, covering parsing, formatting and arguments |
+| Dashboard | 8, covering the status JSON, the HTTP server and who may read it |
 | End-to-end | 4 on a real 3-member cluster: happy path, expiry, snapshot plus full restart, leader failover |
 
 ## Differences from upstream
