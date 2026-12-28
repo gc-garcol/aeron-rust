@@ -9,6 +9,8 @@ workspace shares one version and is released together under the tag `v<version>`
 ### Added
 
 - **RFQ example**: `rfq_http`, a client that takes the commands of `rfq_admin` over HTTP, for `curl`.
+- **Benchmarks**: `cluster` measures a 3-member cluster: commands per second and latency up to
+  p99.99999, for ping-pong, a window of unanswered commands or a fixed rate.
 
 ## [0.3.0] - 2026-12-28
 

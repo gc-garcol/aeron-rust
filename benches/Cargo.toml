@@ -1,6 +1,6 @@
 [package]
 name = "aeron-benches"
-description = "Benchmarks: EmbeddedPingPong and EmbeddedThroughput equivalents."
+description = "Benchmarks: EmbeddedPingPong and EmbeddedThroughput equivalents, and a 3-member cluster."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,9 @@ aeron-agrona.workspace = true
 aeron-protocol.workspace = true
 aeron-driver.workspace = true
 aeron-client.workspace = true
+aeron-cluster.workspace = true
+aeron-cluster-client.workspace = true
+aeron-sbe.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
@@ -26,4 +29,8 @@ harness = false
 
 [[bench]]
 name = "embedded_throughput"
+harness = false
+
+[[bench]]
+name = "cluster"
 harness = false

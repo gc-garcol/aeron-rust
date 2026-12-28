@@ -7,6 +7,10 @@
 //! when `benches/baseline/<host>.toml` exists (Assumption A2): p99 latency must be at most
 //! 120% of C and throughput at least 80% of C. Produce a baseline with
 //! `cargo run --release -p aeron-benches --bin c_baseline`.
+//!
+//! [`cluster`] measures a 3-member cluster end to end; it has no baseline.
+
+pub mod cluster;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

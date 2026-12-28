@@ -42,8 +42,11 @@ version = "0.3.0"
 dependencies = [
  "aeron-agrona",
  "aeron-client",
+ "aeron-cluster",
+ "aeron-cluster-client",
  "aeron-driver",
  "aeron-protocol",
+ "aeron-sbe",
  "proptest",
  "thiserror",
 ]

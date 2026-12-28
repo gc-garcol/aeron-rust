@@ -143,6 +143,7 @@ Task-level detail: [`specs/aeron-rust-port/tasks.md`](specs/aeron-rust-port/task
 | `crates/aeron-cluster-dashboard` | Web dashboard for cluster members |
 | `examples/rfq` | Request-For-Quote server on a 3-member cluster, with a dashboard |
 | `examples/backup` | Backup, new members from a backup, and a standby for that cluster |
+| `benches/` | Transport and cluster benchmarks |
 | `interop/` | Interop suites and fixtures against upstream Aeron |
 | `specs/` | Requirements, design and task lists |
 
@@ -155,6 +156,22 @@ scripts/gate.sh             # fmt, clippy -D warnings, build and tests, for the 
 scripts/gate.sh --interop   # also the interop suites; needs Java and downloads upstream 1.53.0
 scripts/release.sh X.Y.Z    # maintainers: version, changelog, gate, tag, push
 ```
+
+### Benchmark a cluster
+
+A client sends commands to a 3-member cluster on this machine, which commits and echoes them. The benchmark reports
+commands per second and round-trip latency, from p50 to p99.99999 and the maximum:
+
+```sh
+cargo bench -p aeron-benches --bench cluster -- ping-pong                                  # one command at a time
+cargo bench -p aeron-benches --bench cluster -- throughput --window 256                    # 256 unanswered commands
+cargo bench -p aeron-benches --bench cluster -- rate --rate 100000 --commands 10000000     # fixed load
+```
+
+- `rate` measures from the time each command was due, so a stall counts for every command it delayed.
+- A percentile is only shown with enough samples: p99.99999 needs 10 million commands. Even then it is close to the
+  maximum, so repeat the run before comparing.
+- Client and members share the CPUs of one machine. Use the numbers to compare versions on the same machine.
 
 [`AGENTS.md`](AGENTS.md) describes the workflow and conventions.
 
