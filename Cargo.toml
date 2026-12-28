@@ -10,6 +10,7 @@ members = [
     "crates/aeron-archive-client",
     "crates/aeron-cluster",
     "crates/aeron-cluster-client",
+    "crates/aeron-cluster-dashboard",
     "interop",
     "benches",
 ]

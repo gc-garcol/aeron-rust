@@ -89,6 +89,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aeron-cluster-dashboard"
+version = "0.2.3"
+dependencies = [
+ "aeron-client",
+ "aeron-cluster",
+ "aeron-cluster-client",
+ "aeron-driver",
+ "aeron-sbe",
+]
+
+[[package]]
 name = "aeron-driver"
 version = "0.2.3"
 dependencies = [

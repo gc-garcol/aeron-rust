@@ -1,0 +1,696 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aeron cluster</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #fff; --raised: #f3f3f3; --line: #e7e7e7; --axis: #c2c2c2;
+  --text: #191919; --muted: #666; --focus: #257de0; --accent: #191919; --on-accent: #fff;
+  --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d;
+  --leader: #191919; --on-leader: #fff; --follower: #c9c9c9; --on-follower: #191919;
+  --s0: #257de0; --s1: #f47230; --s2: #00b894; --s3: #f2a600; --s4: #ee7fac; --s5: #008a17; --s6: #6a4ce2; --s7: #ec4647;
+  --shadow: 0 6px 24px rgba(0, 0, 0, .14);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface: #191919; --raised: #242424; --line: #303030; --axis: #474747;
+  --text: #efefef; --muted: #9c9c9c; --focus: #338ced; --accent: #efefef; --on-accent: #191919;
+  --leader: #efefef; --on-leader: #191919; --follower: #4d4d4d; --on-follower: #fff;
+  --s0: #338ced; --s1: #e76624; --s2: #00a888; --s3: #d28e05; --s4: #e24d8b; --s5: #0aac23; --s6: #9887ef; --s7: #eb6263;
+  --shadow: 0 6px 24px rgba(0, 0, 0, .6);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--text);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+button, select, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.num, td.num { font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+
+.top { position: sticky; top: 0; z-index: 5; background: var(--surface); border-bottom: 1px solid var(--line); }
+.top > div, main { max-width: 1320px; margin: 0 auto; padding: 0 24px; }
+.top > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding-block: 10px; }
+h1 { font-size: 16px; font-weight: 600; margin: 0; }
+.health { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
+.grow { flex: 1; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.btn { min-height: 32px; padding: 4px 12px; background: var(--surface); border: 1px solid var(--axis); border-radius: 7px; cursor: pointer; }
+.btn:hover { background: var(--raised); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn.small { min-height: 26px; padding: 1px 9px; font-size: 12px; }
+.seg { display: inline-flex; border: 1px solid var(--axis); border-radius: 7px; overflow: hidden; }
+.seg button { min-height: 30px; padding: 3px 11px; border: 0; background: none; cursor: pointer; }
+.seg button:hover { background: var(--raised); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.seg button:focus-visible { outline-offset: -3px; }
+
+.dot { flex: none; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--c, var(--muted)); }
+.key { flex: none; display: inline-block; width: 14px; height: 3px; border-radius: 2px; background: var(--c); }
+.good { --c: var(--good); } .warning { --c: var(--warning); } .critical { --c: var(--critical); } .info { --c: var(--muted); }
+
+main { padding-block: 20px 56px; }
+h2 { font-size: 14px; font-weight: 600; margin: 0; }
+section { margin-top: 22px; }
+section > h2, .head { margin-bottom: 9px; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+
+.alerts { list-style: none; margin: 0 0 18px; padding: 4px 16px; }
+.alerts li { display: flex; align-items: baseline; gap: 10px; padding: 7px 0; }
+.alerts li + li { border-top: 1px solid var(--line); }
+.alerts b { flex: none; width: 62px; font-weight: 600; }
+
+.tiles { display: grid; grid-template-columns: repeat(6, 1fr); }
+.tile { padding: 14px 18px 13px; min-width: 0; border-left: 1px solid var(--line); }
+.tile:first-child { border-left: 0; }
+.tile .label { color: var(--muted); font-size: 13px; }
+.tile .value { font-size: 23px; font-weight: 600; line-height: 1.35; white-space: nowrap; }
+.tile .note { color: var(--muted); font-size: 12.5px; }
+
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 9px 14px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-size: 12.5px; font-weight: 500; color: var(--muted); }
+tr:last-child td { border-bottom: 0; }
+th.num, td.num { text-align: right; }
+td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 220px; }
+.who { display: flex; align-items: center; gap: 9px; }
+.who a { color: inherit; font-weight: 600; }
+.who small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
+.stale td:not(:first-child):not(.state) { opacity: .45; }
+.badge { display: inline-block; min-width: 72px; padding: 1px 9px; border-radius: 5px; text-align: center; font-size: 12.5px; font-weight: 600; background: var(--b); color: var(--i); }
+.Leader { --b: var(--leader); --i: var(--on-leader); } .Follower { --b: var(--follower); --i: var(--on-follower); }
+.Election { --b: var(--warning); --i: #0b0b0b; } .Down { --b: var(--critical); --i: #fff; }
+
+.charts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.chart { padding: 13px 16px 10px; min-width: 0; }
+.chart header { display: flex; align-items: center; gap: 10px; }
+.chart header h3 { flex: 1; font-size: 14px; font-weight: 600; margin: 0; }
+.chart p { margin: 0; color: var(--muted); font-size: 12.5px; }
+.legend { display: flex; flex-wrap: wrap; gap: 3px 16px; min-height: 20px; margin: 6px 0 4px; font-size: 12.5px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend b { color: var(--text); font-weight: 600; }
+.plot { position: relative; height: 170px; touch-action: pan-y; }
+.plot svg { display: block; width: 100%; height: 100%; }
+.plot text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.plot .grid { stroke: var(--line); } .plot .base { stroke: var(--axis); } .plot .cross { stroke: var(--axis); }
+.plot path { fill: none; stroke: var(--c); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.plot path.area { fill: var(--c); fill-opacity: .1; stroke: none; }
+.plot circle { fill: var(--c); stroke: var(--surface); stroke-width: 2; }
+.plot .empty { position: absolute; inset: 0; display: grid; place-content: center; color: var(--muted); }
+.tip { position: absolute; z-index: 3; top: 4px; padding: 7px 10px; pointer-events: none; white-space: nowrap;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 7px; box-shadow: var(--shadow); font-size: 12.5px; }
+.tip div { display: flex; align-items: center; gap: 7px; }
+.tip b { font-variant-numeric: tabular-nums; }
+.data { height: 170px; overflow: auto; }
+.data th { position: sticky; top: 0; background: var(--surface); }
+.data th, .data td { padding: 4px 8px; font-size: 12.5px; }
+
+.roles { padding: 14px 16px 10px; }
+.row { display: grid; grid-template-columns: 92px 1fr; align-items: center; margin-bottom: 7px; }
+.track { position: relative; height: 22px; background: var(--raised); border-radius: 4px; overflow: hidden; }
+.track i { position: absolute; top: 0; bottom: 0; padding-left: 7px; background: var(--b); color: var(--i);
+  border-right: 2px solid var(--surface); font: 12px/22px system-ui, sans-serif; overflow: hidden; white-space: nowrap; }
+.axis { display: flex; justify-content: space-between; margin-left: 92px; font-size: 12px; color: var(--muted); }
+.swatch { width: 12px; height: 12px; border-radius: 3px; background: var(--b); }
+
+[role="tablist"] { display: flex; gap: 2px; overflow-x: auto; border-bottom: 1px solid var(--line); padding: 0 8px; }
+[role="tab"] { padding: 10px 11px 8px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); cursor: pointer; white-space: nowrap; }
+[role="tab"]:hover { color: var(--text); }
+[role="tab"][aria-selected="true"] { color: var(--text); border-color: var(--text); font-weight: 600; }
+[role="tab"]:focus-visible { outline-offset: -3px; }
+[role="tabpanel"] { max-height: 420px; overflow: auto; }
+.filter { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.filter select, .filter input { min-height: 32px; padding: 3px 9px; background: var(--surface); border: 1px solid var(--axis); border-radius: 7px; }
+.filter input { flex: 0 1 260px; min-width: 0; }
+.none { padding: 28px 16px; text-align: center; color: var(--muted); }
+code { font: 12.5px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+
+dialog { max-width: 430px; padding: 20px 22px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
+dialog::backdrop { background: rgba(0, 0, 0, .4); }
+dialog h2 { font-size: 16px; } dialog p { margin: 8px 0 18px; }
+dialog div { display: flex; justify-content: flex-end; gap: 8px; }
+.toast { position: fixed; z-index: 9; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: calc(100vw - 32px);
+  padding: 9px 16px; background: var(--accent); color: var(--on-accent); border-radius: 8px; box-shadow: var(--shadow); }
+footer { margin-top: 22px; color: var(--muted); font-size: 12.5px; }
+
+@media (max-width: 1020px) {
+  .tiles { grid-template-columns: repeat(3, 1fr); }
+  .tile:nth-child(3n + 1) { border-left: 0; }
+  .tile:nth-child(n + 4) { border-top: 1px solid var(--line); }
+}
+@media (max-width: 760px) {
+  .top { position: static; }
+  .top > div, main { padding-inline: 14px; }
+  .tiles { grid-template-columns: 1fr 1fr; }
+  .tile { border-left: 0; padding: 11px 14px; }
+  .tile:nth-child(even) { border-left: 1px solid var(--line); }
+  .tile:nth-child(n + 3) { border-top: 1px solid var(--line); }
+  .tile .value { font-size: 19px; }
+  .charts { grid-template-columns: minmax(0, 1fr); }
+  .extra { display: none; }
+  th, td { padding-inline: 10px; } td.wrap { min-width: 130px; }
+  .members thead { display: none; }
+  .members tr { display: grid; grid-template-columns: 1fr 1fr; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  .members tr:last-child { border-bottom: 0; }
+  .members td, .members td.num { padding: 3px 0; border: 0; text-align: left; }
+  .members td.state { text-align: right; }
+  .members td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: 12px; }
+}
+</style>
+</head>
+<body>
+<div class="top"><div>
+  <h1 id="name">Aeron cluster</h1>
+  <span class="health" id="health" role="status"><span class="dot"></span>Connecting…</span>
+  <span class="grow"></span>
+  <div class="tools">
+    <div class="seg" id="range" role="group" aria-label="Time range">
+      <button data-min="2">2 min</button><button data-min="5">5 min</button><button data-min="15">15 min</button>
+    </div>
+    <button class="btn" id="pause">Pause</button>
+    <button class="btn" id="theme"></button>
+    <button class="btn primary" id="snapshot" hidden>Take snapshot</button>
+  </div>
+</div></div>
+
+<main>
+  <ul class="panel alerts" id="alerts" aria-label="Things to look at" hidden></ul>
+  <div class="panel tiles" id="tiles"></div>
+
+  <section>
+    <h2>Members</h2>
+    <div class="panel scroll members"><table>
+      <thead><tr><th>Member</th><th>State</th><th class="num">Term</th><th class="num">Log position</th>
+        <th class="num">Committed</th><th class="num">Behind leader</th><th class="num">Leader heard it</th>
+        <th class="num">Slowest cycle</th><th class="num">Up for</th><th class="num">Errors</th></tr></thead>
+      <tbody id="members"></tbody>
+    </table></div>
+  </section>
+
+  <section>
+    <div class="charts" id="charts"></div>
+  </section>
+
+  <section>
+    <h2>Roles</h2>
+    <div class="panel roles">
+      <div class="legend" id="roles-legend"></div>
+      <div id="roles"></div>
+      <div class="axis" id="roles-axis"></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div role="tablist" aria-label="Details" id="tabs"></div>
+    <div id="filter" class="filter">
+      <select id="filter-member" aria-label="Member"><option value="">All members</option></select>
+      <input id="filter-text" type="search" placeholder="Search events" aria-label="Search events">
+    </div>
+    <div role="tabpanel" id="panel" tabindex="0"></div>
+  </section>
+  <footer id="footer"></footer>
+</main>
+
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <h2 id="confirm-title">Take a cluster snapshot?</h2>
+  <p>Every member saves its state at the same log position. The cluster takes no requests until that is done.</p>
+  <div><button class="btn" id="confirm-no">Cancel</button><button class="btn primary" id="confirm-yes">Take snapshot</button></div>
+</dialog>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script>
+'use strict';
+const POLL_MS = 1000, TIMEOUT_MS = 2500, KEEP_MS = 15 * 60000, MAX_EVENTS = 1000;
+const STATES = ['Leader', 'Follower', 'Election', 'Down'];
+const $ = id => document.getElementById(id);
+
+// ---- HTML: everything put into a template is escaped, unless it is a template itself.
+class Html { constructor(s) { this.s = s; } toString() { return this.s; } }
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const part = v => v instanceof Html ? v.s : Array.isArray(v) ? v.map(part).join('') : v === null || v === undefined || v === false ? '' : esc(v);
+const html = (strings, ...values) => new Html(strings.reduce((out, s, i) => out + part(values[i - 1]) + s));
+const shown = new Map();
+/** Replaces the content of an element when it changed, so selections and focus survive. */
+function put(id, content) {
+  const s = part(content);
+  if (shown.get(id) !== s) { shown.set(id, s); $(id).innerHTML = s; }
+}
+
+// ---- Numbers
+const number = n => Number(n).toLocaleString('en-US');
+const compact = (v, digits) => v >= 100 || Number.isInteger(v) ? String(Math.round(v)) : v.toFixed(digits ?? 1);
+function bytes(n) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return `${compact(n)} ${units[i]}`;
+}
+const rate = n => `${bytes(n)}/s`;
+const micros = us => us >= 1e6 ? `${compact(us / 1e6)} s` : us >= 1000 ? `${compact(us / 1000)} ms` : `${Math.round(us)} µs`;
+function duration(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`;
+  return `${Math.floor(s / 86400)} d ${Math.floor(s % 86400 / 3600)} h`;
+}
+const ago = ms => ms < 1500 ? 'now' : `${duration(ms)} ago`;
+const clock = t => new Date(t).toLocaleTimeString('en-GB');
+function when(t) {
+  const d = new Date(t);
+  return d.toDateString() === new Date().toDateString() ? clock(t) : `${d.toLocaleDateString('en-CA')} ${clock(t)}`;
+}
+
+// ---- State
+const store = {
+  get(key, fallback) { try { return localStorage.getItem(`aeron-${key}`) ?? fallback; } catch { return fallback; } },
+  set(key, value) { try { localStorage.setItem(`aeron-${key}`, value); } catch { /* private window */ } },
+};
+let cluster = null, members = [], paused = false, tab = 'events', hover = null;
+let range = [2, 5, 15].includes(+store.get('range', 5)) ? +store.get('range', 5) : 5;
+/** Where the page reads from: '' is the member that served it. */
+let base = '', baseLost = false;
+/** The time drawn as the right edge. */
+let now = Date.now();
+const tables = new Set();
+
+const newMember = ({ id, address }, i) => ({
+  id, address, color: i < 8 ? `var(--s${i})` : 'var(--muted)',
+  last: null, instance: 0, seq: 0, offset: 0, seen: 0, failures: 0,
+  samples: [], segments: [], events: [],
+});
+const stateOf = m => m.segments.at(-1)?.state ?? null;
+const isUp = m => m.last && stateOf(m) !== 'Down';
+const name = m => `Member ${m.id}`;
+
+function enter(m, state, at) {
+  const last = m.segments.at(-1);
+  if (last?.state === state) return;
+  if (last) { at = Math.max(at, last.from); last.to = at; }
+  m.segments.push({ state, from: at, to: at });
+}
+function note(m, time, kind, text) { m.events.push({ time, kind, text }); }
+
+function answered(m, d, at) {
+  const offset = at - d.now;
+  // Clocks of members may differ; small changes are only the network.
+  if (!m.last || Math.abs(offset - m.offset) > 1000) m.offset = offset;
+  const time = t => t + m.offset, wasDown = stateOf(m) === 'Down';
+  if (d.instance !== m.instance) { m.instance = d.instance; m.seq = 0; }
+  if (d.seq >= m.seq) {
+    for (const [t, commit, append, sessions, cycle, behind] of d.samples) {
+      m.samples.push({ t: time(t), run: d.instance, commit, append, sessions, cycle, behind: behind && new Map(behind) });
+    }
+    for (const e of d.events) {
+      note(m, time(e.time), e.kind, e.text);
+      if (e.state) enter(m, e.state, time(e.time));
+    }
+  }
+  m.seq = d.seq;
+  if (wasDown && m.last) note(m, at, 'up', 'Answers again');
+  enter(m, d.state, at);
+  Object.assign(m, { last: d, seen: at, failures: 0 });
+  m.segments.at(-1).to = at;
+}
+function missed(m, at) {
+  m.failures++;
+  if (m.last && m.failures < 2) return;
+  if (stateOf(m) !== 'Down') {
+    enter(m, 'Down', m.seen || at);
+    note(m, m.seen || at, 'down', m.last ? 'Stopped answering' : 'Does not answer');
+  }
+  m.segments.at(-1).to = at;
+}
+function forget(m, at) {
+  const start = at - KEEP_MS - 5000;
+  m.samples = m.samples.filter(s => s.t > start);
+  m.segments = m.segments.filter((s, i) => s.to > start || i === m.segments.length - 1);
+  if (m.events.length > MAX_EVENTS) m.events.splice(0, m.events.length - MAX_EVENTS);
+}
+
+// ---- Reading
+async function get(url) {
+  const r = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS), cache: 'no-store' });
+  return r.ok ? r.json() : null;
+}
+/** Goes on with another member when the one that is read from is gone. */
+async function moveOn() {
+  for (const m of members) {
+    const url = `http://${m.address}`;
+    if (url === base) continue;
+    try { if (await get(`${url}/api/cluster`)) { base = url; return true; } } catch { /* the next */ }
+  }
+  return false;
+}
+async function read() {
+  if (!cluster) {
+    cluster = await get('/api/cluster').catch(() => null);
+    if (!cluster) return;
+    members = cluster.members.map(newMember);
+    $('name').textContent = cluster.name;
+    $('snapshot').hidden = !cluster.allowSnapshot;
+    for (const m of members) $('filter-member').add(new Option(name(m), m.id));
+  }
+  let lost = 0;
+  const answers = await Promise.all(members.map(m =>
+    get(`${base}/api/member/${m.id}?instance=${m.instance}&since=${m.seq}`).catch(() => { lost++; return null; })));
+  baseLost = lost === members.length;
+  if (baseLost && await moveOn()) return read();
+  const at = Date.now();
+  members.forEach((m, i) => { answers[i] ? answered(m, answers[i], at) : missed(m, at); forget(m, at); });
+}
+async function loop() {
+  try {
+    await read();
+    if (!paused) draw();
+  } catch (e) { console.error(e); }
+  setTimeout(loop, POLL_MS);
+}
+
+// ---- Meaning
+const leaderOf = () => members.filter(m => isUp(m) && m.last.state === 'Leader').sort((a, b) => b.last.term - a.last.term)[0];
+const follows = (m, l) => m === l || isUp(m) && m.last.state === 'Follower' && m.last.leader === l.id && m.last.term === l.last.term;
+/** What the leader knows of a member; nothing before the member told it in this term. */
+const progress = (m, l) => l?.last.members.find(p => p.id === m.id && p.behind !== null);
+/** Bytes a member lacks; without news in this term, by what it last had. */
+const lag = (m, l) => !l || m === l ? null : progress(m, l)?.behind ?? (m.last ? Math.max(0, l.last.append - m.last.append) : null);
+
+function judge() {
+  const alerts = [], add = (level, text) => alerts.push({ level, text });
+  const quorum = Math.floor(members.length / 2) + 1, up = members.filter(isUp), l = leaderOf();
+  const joined = l ? members.filter(m => follows(m, l)) : [];
+  if (baseLost) return { level: 'critical', title: 'No answer', alerts: [{ level: 'critical', text: 'No dashboard of the cluster answers. Trying again every second.' }], l, joined };
+  for (const m of members) {
+    if (!isUp(m)) add(up.length < quorum ? 'critical' : 'warning', m.last ? `${name(m)} stopped answering ${ago(now - m.seen)}.` : `${name(m)} does not answer on ${m.address}.`);
+  }
+  if (up.length < quorum) add('critical', `Only ${up.length} of ${members.length} members answer. The cluster needs ${quorum} to work.`);
+  else if (!l) add('warning', 'The members are electing a leader. The cluster takes no requests until then.');
+  for (const m of up) {
+    const idle = m.last.now - m.last.updated;
+    if (idle > 3000) { add('warning', `${name(m)} hangs: its agent has not run for ${duration(idle)}.`); continue; }
+    if (!l || m === l) continue;
+    if (m.last.state === 'Leader') add('warning', `${name(m)} still acts as leader of the older term ${m.last.term}.`);
+    else if (!follows(m, l)) add('warning', `${name(m)} has not joined term ${l.last.term} yet (${m.last.election ?? 'waiting'}).`);
+    const p = progress(m, l);
+    if (p?.behind > l.last.settings.logTermLength / 4) add('warning', `${name(m)} is ${bytes(p.behind)} behind the leader.`);
+    if (p?.heard && l.last.now - p.heard > l.last.settings.heartbeatTimeoutMs && follows(m, l)) add('warning', `The leader has not heard ${name(m).toLowerCase()} for ${duration(l.last.now - p.heard)}.`);
+  }
+  const level = alerts.some(a => a.level === 'critical') ? 'critical' : alerts.length ? 'warning' : 'good';
+  const title = up.length < quorum ? 'No quorum' : !l ? 'Electing' : level === 'good' ? 'Healthy' : 'Degraded';
+  const recent = members.flatMap(m => m.last?.errors.filter(e => now - e.time - m.offset < 60000).map(e => e.count) ?? []);
+  if (recent.length) add('info', `${recent.length === 1 ? 'One error was' : `${recent.length} different errors were`} reported in the last minute. See the Errors tab.`);
+  if (l?.last.snapshotting) add('info', 'The cluster is taking a snapshot.');
+  return { level, title, alerts, l, joined };
+}
+
+// ---- Series
+const start = () => now - range * 60000;
+const visible = m => m.samples.filter(s => s.t >= start() - 2000 && s.t <= now + 1000);
+/** Commit rate as the leader of the moment saw it; null breaks the line. */
+function throughput() {
+  const points = [];
+  for (const m of members) {
+    let previous = null;
+    for (const s of visible(m)) {
+      if (!s.behind) { previous = null; continue; }
+      if (previous && previous.run === s.run && s.t - previous.t < 5000) {
+        points.push({ t: s.t, v: Math.max(0, (s.commit - previous.commit) / (s.t - previous.t) * 1000) });
+      }
+      previous = s;
+    }
+  }
+  return points.sort((a, b) => a.t - b.t);
+}
+const seriesOf = value => members.map(m => ({ name: name(m), color: m.color, points: value(m) }));
+const behind = m => members.flatMap(l => visible(l).filter(s => s.behind?.has(m.id)).map(s => ({ t: s.t, v: l === m ? 0 : s.behind.get(m.id) }))).sort((a, b) => a.t - b.t);
+
+const CHARTS = [
+  { id: 'rate', title: 'Log throughput', about: 'Bytes the cluster commits per second', format: rate, base: 1024, area: true,
+    series: () => [{ name: 'Committed', color: 'var(--s0)', points: throughput() }] },
+  { id: 'behind', title: 'Behind the leader', about: 'Bytes of the log each member still lacks', format: bytes, base: 1024, series: () => seriesOf(behind) },
+  { id: 'sessions', title: 'Client sessions', about: 'Open sessions in the replicated state', format: number, base: 10, whole: true, area: true,
+    series: () => {
+      const l = leaderOf() ?? members.find(isUp) ?? members[0];
+      return [{ name: 'Sessions', color: 'var(--s0)', points: visible(l).map(s => ({ t: s.t, v: s.sessions })) }];
+    } },
+  { id: 'cycle', title: 'Slowest duty cycle', about: 'Longest turn of each member\'s agent within a second', format: micros, base: 10,
+    series: () => seriesOf(m => visible(m).map(s => ({ t: s.t, v: s.cycle }))) },
+];
+for (const c of CHARTS) {
+  const box = document.createElement('div');
+  box.className = 'panel chart';
+  box.innerHTML = html`<header><h3>${c.title}</h3><button class="btn small" id="${c.id}-table" aria-pressed="false">Table</button></header>
+    <p>${c.about}</p><div class="legend" id="${c.id}-legend"></div>
+    <div class="plot" id="${c.id}-plot" tabindex="0" role="img"></div><div class="data" id="${c.id}-data" hidden></div>`;
+  $('charts').append(box);
+  $(`${c.id}-table`).onclick = () => {
+    const on = !tables.delete(c.id);
+    if (on) tables.add(c.id);
+    $(`${c.id}-table`).setAttribute('aria-pressed', on);
+    $(`${c.id}-table`).textContent = on ? 'Chart' : 'Table';
+    $(`${c.id}-plot`).hidden = on; $(`${c.id}-data`).hidden = !on;
+    drawChart(c);
+  };
+  const plot = $(`${c.id}-plot`);
+  plot.onpointermove = e => {
+    const { left, width } = plot.getBoundingClientRect();
+    point((e.clientX - left - LEFT) / (width - LEFT - RIGHT));
+  };
+  plot.onpointerleave = plot.onblur = () => { hover = null; CHARTS.forEach(drawChart); };
+  plot.onkeydown = e => {
+    const step = { ArrowLeft: -.01, ArrowRight: .01 }[e.key];
+    if (step) { e.preventDefault(); point((hover ?? 1) + step); }
+  };
+}
+/** The crosshair is at the same moment in every chart. */
+function point(share) { hover = Math.min(1, Math.max(0, share)); CHARTS.forEach(drawChart); }
+
+const LEFT = 62, RIGHT = 10, TOP = 8, BOTTOM = 20;
+function ticks(max, unitBase, whole) {
+  let unit = 1;
+  while (max / unit >= unitBase) unit *= unitBase === 1024 ? 1024 : 10;
+  const top = max / unit, power = 10 ** Math.floor(Math.log10(top || 1));
+  let step = [1, 2, 5, 10].map(n => n * power / 2).find(s => top / s <= 3.01) * unit;
+  if (whole) step = Math.max(1, Math.ceil(step));
+  const count = Math.max(1, Math.ceil(max / step));
+  return Array.from({ length: count + 1 }, (_, i) => i * step);
+}
+function drawChart(c) {
+  const series = c.series(), from = start(), plot = $(`${c.id}-plot`);
+  const latest = s => s.points.length && now - s.points.at(-1).t < 5000 ? c.format(s.points.at(-1).v) : '–';
+  put(`${c.id}-legend`, series.map(s => html`<span><i class="key" style="--c:${s.color}"></i>${s.name} <b>${latest(s)}</b></span>`));
+  if (tables.has(c.id)) { drawTable(c, series); return; }
+  const all = series.flatMap(s => s.points);
+  if (!all.length) { put(`${c.id}-plot`, html`<div class="empty">No data yet</div>`); return; }
+  const width = plot.clientWidth, height = plot.clientHeight, right = width - RIGHT, bottom = height - BOTTOM;
+  const ys = ticks(Math.max(...all.map(p => p.v), c.whole ? 1 : c.base === 1024 ? 64 : 100), c.base, c.whole), max = ys.at(-1);
+  const x = t => LEFT + (t - from) / (now - from) * (right - LEFT), y = v => bottom - v / max * (bottom - TOP);
+  const path = s => {
+    // A break of the data breaks the line.
+    const runs = [];
+    let previous = -Infinity;
+    for (const p of s.points) {
+      if (p.t < from) continue;
+      if (p.t - previous > 4000) runs.push([]);
+      runs.at(-1).push(p);
+      previous = p.t;
+    }
+    const line = r => r.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)} ${y(p.v).toFixed(1)}`).join('');
+    return html`${c.area && html`<path class="area" style="--c:${s.color}" d="${runs.map(r => `${line(r)}L${x(r.at(-1).t).toFixed(1)} ${bottom}L${x(r[0].t).toFixed(1)} ${bottom}Z`).join('')}"/>`}
+      <path style="--c:${s.color}" d="${runs.map(line).join('')}"/>`;
+  };
+  const minutes = range === 2 ? .5 : range === 5 ? 1 : 3, step = minutes * 60000, xs = [];
+  for (let t = Math.ceil(from / step) * step; t <= now; t += step) xs.push(t);
+  let cross = '', tip = '';
+  if (hover !== null) {
+    const t = from + hover * (now - from);
+    const near = s => s.points.reduce((a, p) => !a || Math.abs(p.t - t) < Math.abs(a.t - t) ? p : a, null);
+    const found = series.map(s => ({ s, p: near(s) })).filter(({ p }) => p && Math.abs(p.t - t) < 2500 && p.t >= from);
+    if (found.length) {
+      const at = x(found[0].p.t);
+      cross = html`<line class="cross" x1="${at}" x2="${at}" y1="${TOP}" y2="${bottom}"/>${found.map(({ s, p }) => html`<circle style="--c:${s.color}" cx="${x(p.t)}" cy="${y(p.v)}" r="5"/>`)}`;
+      const side = at > width / 2 ? `right:${Math.round(width - at + 12)}px` : `left:${Math.round(at + 12)}px`;
+      tip = html`<div class="tip" style="${side}"><div class="muted">${clock(found[0].p.t)}</div>${found.map(({ s, p }) => html`<div><i class="key" style="--c:${s.color}"></i><b>${c.format(p.v)}</b> <span class="muted">${s.name}</span></div>`)}</div>`;
+    }
+  }
+  plot.setAttribute('aria-label', `${c.title}: ${series.map(s => `${s.name} ${latest(s)}`).join(', ')}. Use the arrow keys to read values, or the table.`);
+  put(`${c.id}-plot`, html`<svg viewBox="0 0 ${width} ${height}">
+    ${ys.map((v, i) => html`<line class="${i ? 'grid' : 'base'}" x1="${LEFT}" x2="${right}" y1="${y(v)}" y2="${y(v)}"/><text x="${LEFT - 8}" y="${y(v) + 4}" text-anchor="end">${c.format(v)}</text>`)}
+    ${xs.filter(t => x(t) > LEFT + 22 && x(t) < right - 22).map(t => html`<text x="${x(t)}" y="${height - 4}" text-anchor="middle">${range === 2 ? clock(t) : clock(t).slice(0, 5)}</text>`)}
+    ${series.map(path)}${cross}</svg>${tip}`);
+}
+function drawTable(c, series) {
+  // One row per ten seconds is enough to read.
+  const rows = [];
+  for (let t = Math.floor(now / 10000) * 10000; t > start(); t -= 10000) {
+    const values = series.map(s => s.points.findLast(p => p.t <= t && p.t > t - 10000));
+    if (values.some(Boolean)) rows.push(html`<tr><td class="num" style="text-align:left">${clock(t)}</td>${values.map(p => html`<td class="num">${p ? c.format(p.v) : '–'}</td>`)}</tr>`);
+  }
+  put(`${c.id}-data`, html`<table><thead><tr><th>Time</th>${series.map(s => html`<th class="num">${s.name}</th>`)}</tr></thead><tbody>${rows}</tbody></table>`);
+}
+
+// ---- Parts of the page
+function drawTiles({ l, joined }) {
+  const tile = (label, value, detail) => html`<div class="tile"><div class="label">${label}</div><div class="value">${value}</div><div class="note">${detail}</div></div>`;
+  const known = l ?? members.filter(m => m.last).sort((a, b) => b.last.append - a.last.append)[0], d = known?.last;
+  const speed = throughput().at(-1), snap = d?.snapshots.at(-1);
+  const others = l ? members.filter(m => m !== l).map(m => ({ m, lag: lag(m, l) })).filter(o => o.lag !== null) : [];
+  const slowest = others.sort((a, b) => b.lag - a.lag)[0];
+  const since = l && l.segments.at(-1).from;
+  put('tiles', [
+    tile('Leader', l ? name(l) : 'None', l ? `Term ${number(l.last.term)}, for ${duration(now - since)}` : d ? `Last term ${number(d.term)}` : ''),
+    tile('Members in the term', `${joined.length} of ${members.length}`, `${Math.floor(members.length / 2) + 1} needed for a quorum`),
+    tile('Log throughput', speed && now - speed.t < 5000 ? rate(speed.v) : '–', d ? `Log at ${number(d.append)}` : ''),
+    tile('Slowest follower', slowest ? slowest.lag ? bytes(slowest.lag) : 'Up to date' : '–', slowest ? slowest.lag ? `${name(slowest.m)} is behind` : 'All have the whole log' : ''),
+    tile('Client sessions', d ? number(d.sessionCount) : '–', d ? `Time out after ${duration(d.settings.sessionTimeoutMs)}` : ''),
+    tile('Last snapshot', snap ? ago(now - snap.time - known.offset) : 'None', snap ? `${bytes(Math.max(0, d.append - snap.position))} of log since` : d ? `${bytes(d.append)} of log to replay` : ''),
+  ]);
+}
+function drawMembers({ l }) {
+  put('members', members.map(m => {
+    const d = m.last, state = stateOf(m), p = progress(m, l), lacks = lag(m, l);
+    const who = html`<td><div class="who"><i class="dot" style="--c:${m.color}"></i><div><a href="http://${m.address}/">${name(m)}</a><small>${m.address}</small></div></div></td>
+      <td class="state"><span class="badge ${state}">${state === 'Down' ? 'No answer' : state}</span></td>`;
+    if (!d) return html`<tr>${who}<td colspan="8" class="muted">Nothing known yet</td></tr>`;
+    const cell = (label, value) => html`<td class="num" data-label="${label}">${value}</td>`;
+    return html`<tr class="${state === 'Down' && 'stale'}">${who}${cell('Term', number(d.term))}${cell('Log position', number(d.append))}${cell('Committed', number(d.commit))}
+      ${cell('Behind leader', lacks === null ? '–' : bytes(lacks))}${cell('Leader heard it', m === l || !p?.heard ? '–' : ago(l.last.now - p.heard))}
+      ${cell('Slowest cycle', micros(d.maxCycleUs))}${cell('Up for', state === 'Down' ? '–' : duration(d.now - d.started))}${cell('Errors', number(d.errorCount))}</tr>`;
+  }));
+}
+function drawRoles() {
+  const from = start(), span = now - from, wide = $('roles').clientWidth - 92;
+  put('roles', members.map(m => html`<div class="row"><span>${name(m)}</span><div class="track">${m.segments.filter(s => s.to > from).map(s => {
+    const a = Math.max(s.from, from), b = s === m.segments.at(-1) ? now : Math.min(s.to, now), share = (b - a) / span * 100;
+    const label = s.state === 'Down' ? 'No answer' : s.state;
+    return share > 0 && html`<i class="${s.state}" style="left:${((a - from) / span * 100).toFixed(2)}%;width:${share.toFixed(2)}%" title="${name(m)}: ${label} for ${duration(b - s.from)}, from ${clock(s.from)}">${share / 100 * wide > 68 && label}</i>`;
+  })}</div></div>`));
+  put('roles-axis', [html`<span>${range} min ago</span>`, html`<span>now</span>`]);
+}
+
+const rowsOf = pick => members.flatMap(m => (m.last ? pick(m.last, m) : []).map(r => ({ ...r, m })));
+const table = (heads, rows, empty) => rows.length
+  ? html`<div class="scroll"><table><thead><tr>${heads.map(([t, c]) => html`<th class="${c}">${t}</th>`)}</tr></thead><tbody>${rows}</tbody></table></div>`
+  : html`<div class="none">${empty}</div>`;
+const memberCell = m => html`<td><span class="who"><i class="dot" style="--c:${m.color}"></i>${name(m)}</span></td>`;
+const TABS = {
+  events: ['Events', () => {
+    const id = $('filter-member').value, text = $('filter-text').value.trim().toLowerCase();
+    const rows = members.filter(m => id === '' || m.id === +id).flatMap(m => m.events.map(e => ({ ...e, m })))
+      .filter(e => e.text.toLowerCase().includes(text)).sort((a, b) => b.time - a.time).slice(0, 300);
+    const level = e => ({ error: 'critical', down: 'critical', up: 'good' })[e.kind] ?? (e.text.startsWith('Election') ? 'warning' : 'info');
+    const label = { error: 'Error', down: 'No answer', up: 'Back', role: 'Role', term: 'Term', snapshot: 'Snapshot' };
+    return table([['Time'], ['Member'], ['Kind', 'extra'], ['Event']], rows.map(e => html`<tr><td class="num" style="text-align:left">${clock(e.time)}</td>${memberCell(e.m)}
+      <td class="extra"><span class="who"><i class="dot ${level(e)}"></i>${label[e.kind]}</span></td><td class="wrap">${e.text}</td></tr>`), text || id ? 'No event matches.' : 'No events yet.');
+  }],
+  sessions: ['Client sessions', ({ l }) => {
+    const m = l ?? members.find(isUp), d = m?.last;
+    const list = table([['Session', 'num'], ['Last active'], ['Opened at', 'num'], ['Response channel']], (d?.sessions ?? []).map(s => html`<tr><td class="num">${number(s.id)}</td>
+      <td>${ago(now - s.active - m.offset)}</td><td class="num">${number(s.opened)}</td><td class="wrap"><code>${s.channel}</code></td></tr>`), 'No client is connected.');
+    return html`${list}${d && d.sessionCount > d.sessions.length && html`<div class="none">${number(d.sessionCount - d.sessions.length)} more are not listed.</div>`}`;
+  }],
+  log: ['Terms and snapshots', ({ l }) => {
+    const m = l ?? members.filter(isUp).sort((a, b) => b.last.append - a.last.append)[0], d = m?.last;
+    const rows = d ? [...d.terms.map(t => ({ ...t, at: t.from, kind: `Term ${number(t.term)}`, size: (t.to ?? d.append) - t.from, open: t.to === null })),
+      ...d.snapshots.map(s => ({ ...s, at: s.position, kind: 'Snapshot' }))].sort((a, b) => b.time - a.time || b.at - a.at) : [];
+    return table([['Time'], ['Entry'], ['Log position', 'num'], ['Log in the term', 'num']], rows.map(r => html`<tr><td class="num" style="text-align:left">${when(r.time + m.offset)}</td><td>${r.kind}${r.open && html` <span class="muted">(current)</span>`}</td>
+      <td class="num">${number(r.at)}</td><td class="num">${r.size === undefined ? '' : bytes(Math.max(0, r.size))}</td></tr>`), 'The recording log is empty.');
+  }],
+  errors: ['Errors', () => {
+    const rows = rowsOf((d, m) => d.errors.map(e => ({ ...e, time: e.time + m.offset }))).sort((a, b) => b.time - a.time);
+    return table([['Last time'], ['Member'], ['Count', 'num'], ['Error']], rows.map(e => html`<tr><td class="num" style="text-align:left">${when(e.time)}</td>${memberCell(e.m)}<td class="num">${number(e.count)}</td><td class="wrap">${e.message}</td></tr>`), 'No errors since the members started.');
+  }],
+  settings: ['Configuration', () => {
+    const known = members.filter(m => m.last), rows = [];
+    const row = (label, value) => rows.push(html`<tr><td class="muted">${label}</td>${known.map(m => html`<td><code>${value(m.last, m)}</code></td>`)}</tr>`);
+    const own = (d, m) => d.members.find(e => e.id === m.id) ?? {};
+    for (const [label, key] of [['Ingress', 'ingress'], ['Consensus', 'consensus'], ['Log', 'log'], ['Catch-up', 'catchup'], ['Archive', 'archive']]) row(label, (d, m) => own(d, m)[key] ?? '–');
+    row('Directory', d => d.settings.baseDir);
+    row('Services', d => d.settings.services);
+    row('Log term length', d => bytes(d.settings.logTermLength));
+    for (const [label, key] of [['Session timeout', 'sessionTimeoutMs'], ['Election timeout', 'electionTimeoutMs'], ['Heartbeat interval', 'heartbeatIntervalMs'], ['Heartbeat timeout', 'heartbeatTimeoutMs'], ['Startup canvass timeout', 'canvassTimeoutMs']]) row(label, d => micros(d.settings[key] * 1000));
+    return known.length ? table([['Setting'], ...known.map(m => [name(m)])], rows) : html`<div class="none">No member has answered yet.</div>`;
+  }],
+};
+$('tabs').innerHTML = part(Object.entries(TABS).map(([id, [title]]) => html`<button role="tab" id="tab-${id}" aria-controls="panel" data-tab="${id}">${title}</button>`));
+function drawTab(state) {
+  for (const b of $('tabs').children) {
+    const on = b.dataset.tab === tab;
+    b.setAttribute('aria-selected', on); b.tabIndex = on ? 0 : -1;
+  }
+  $('filter').hidden = tab !== 'events';
+  $('panel').setAttribute('aria-labelledby', `tab-${tab}`);
+  put('panel', TABS[tab][1](state));
+}
+
+function draw(live = true) {
+  if (!cluster) { put('health', html`<span class="dot critical"></span>No answer. Trying again…`); return; }
+  if (live) now = Date.now();
+  const state = judge();
+  put('health', html`<span class="dot ${state.level}"></span>${state.title}`);
+  document.title = `${state.title} · ${cluster.name}`;
+  $('alerts').hidden = !state.alerts.length;
+  const label = { critical: 'Critical', warning: 'Warning', info: 'Note' };
+  put('alerts', state.alerts.map(a => html`<li><i class="dot ${a.level}"></i><b>${label[a.level]}</b><span>${a.text}</span></li>`));
+  drawTiles(state); drawMembers(state); CHARTS.forEach(drawChart); drawRoles(); drawTab(state);
+  const source = members.find(m => base ? base === `http://${m.address}` : m.id === cluster.member);
+  put('footer', html`Read from ${source ? name(source).toLowerCase() : 'this address'}${base && ', because the member that served this page stopped answering'}. aeron-cluster-dashboard ${cluster.version}`);
+  $('snapshot').disabled = !state.l || !!base || state.l.last.snapshotting;
+  $('snapshot').title = base ? 'Open the dashboard of a running member to take a snapshot' : '';
+}
+
+// ---- Controls
+function setRange(minutes) {
+  range = minutes; store.set('range', minutes);
+  for (const b of $('range').children) b.setAttribute('aria-pressed', +b.dataset.min === range);
+}
+$('range').onclick = e => { if (e.target.dataset.min) { setRange(+e.target.dataset.min); draw(!paused); } };
+$('pause').onclick = () => {
+  paused = !paused;
+  $('pause').textContent = paused ? 'Resume' : 'Pause';
+  $('pause').setAttribute('aria-pressed', paused);
+  if (!paused) draw();
+};
+$('tabs').onclick = e => { if (e.target.dataset.tab) { tab = e.target.dataset.tab; $('panel').scrollTop = 0; draw(!paused); } };
+$('tabs').onkeydown = e => {
+  const ids = Object.keys(TABS), step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  if (!step) return;
+  tab = ids[(ids.indexOf(tab) + step + ids.length) % ids.length];
+  draw(!paused); $(`tab-${tab}`).focus();
+};
+$('filter-member').onchange = $('filter-text').oninput = () => draw(!paused);
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+let theme = store.get('theme', 'system');
+function setTheme(next) {
+  theme = ['system', 'light', 'dark'].includes(next) ? next : 'system'; store.set('theme', theme);
+  document.documentElement.dataset.theme = theme === 'system' ? systemDark.matches ? 'dark' : 'light' : theme;
+  $('theme').textContent = `Theme: ${theme}`;
+}
+systemDark.onchange = () => setTheme(theme);
+$('theme').onclick = () => setTheme({ system: 'light', light: 'dark', dark: 'system' }[theme]);
+let toastTimer;
+function toast(text) {
+  $('toast').textContent = text; $('toast').hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 5000);
+}
+$('snapshot').onclick = () => $('confirm').showModal();
+$('confirm-no').onclick = () => $('confirm').close();
+$('confirm-yes').onclick = async () => {
+  $('confirm').close();
+  try {
+    const r = await fetch('/api/snapshot', { method: 'POST', headers: { 'X-Aeron-Dashboard': 'page' }, signal: AbortSignal.timeout(5000) });
+    toast(r.ok ? 'Snapshot requested. It is listed under Terms and snapshots when done.' : `No snapshot: ${(await r.json()).error}.`);
+  } catch { toast('No snapshot: this member does not answer.'); }
+};
+put('roles-legend', STATES.map(s => html`<span><i class="swatch ${s}"></i>${s === 'Down' ? 'No answer' : s}</span>`));
+addEventListener('resize', () => { if (cluster) CHARTS.forEach(drawChart); });
+setTheme(theme); setRange(range); loop();
+</script>
+</body>
+</html>

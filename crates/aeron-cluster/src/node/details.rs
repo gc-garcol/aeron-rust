@@ -57,7 +57,7 @@ pub struct MemberDetails {
     pub log_endpoint: String,
     pub catchup_endpoint: String,
     pub archive_endpoint: String,
-    /// Known to the leader only.
+    /// Known to the leader only, once the member told it in the leader's term.
     pub progress: Option<MemberProgress>,
 }
 
@@ -67,8 +67,7 @@ pub struct MemberProgress {
     pub log_position: i64,
     /// Bytes the member lacks of the leader's log.
     pub behind: i64,
-    /// When it last told, `None` if it did not in this term.
-    pub last_heard_ms: Option<i64>,
+    pub last_heard_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,7 +157,10 @@ impl NodeDetails {
         self.members = core
             .members()
             .iter()
-            .map(|m| MemberDetails::new(m, leads.then_some(leader_position)))
+            .map(|m| {
+                let heard = leads && m.leadership_term_id == core.leadership_term_id();
+                MemberDetails::new(m, heard.then_some(leader_position))
+            })
             .collect();
         self.sessions = core
             .cluster_state()
@@ -214,8 +216,7 @@ impl MemberDetails {
             progress: leader_position.map(|p| MemberProgress {
                 log_position: m.log_position.max(0),
                 behind: (p - m.log_position.max(0)).max(0),
-                last_heard_ms: (m.time_of_last_append_position_ns > 0)
-                    .then_some(m.time_of_last_append_position_ns / 1_000_000),
+                last_heard_ms: m.time_of_last_append_position_ns / 1_000_000,
             }),
         }
     }

@@ -72,11 +72,24 @@ fn members_report_progress_sessions_terms_and_snapshots() {
         d.members[follower].progress.is_some_and(|p| p.behind > 0)
     });
     let heard = d.members[follower].progress.unwrap().last_heard_ms;
-    assert!(heard.is_some_and(|t| t <= d.updated_ms));
+    assert!(heard > d.started_ms && heard <= d.updated_ms);
 
     // The monitor outlives the node.
     client.close();
     cluster.stop(leader);
+    cluster.launch(follower, false);
+    let last_member = 3 - leader - follower;
+    await_details(&cluster, last_member, "a new term", |d| d.terms.len() == 2);
+
+    // The next leader does not know how far the old one is.
+    let new_leader = cluster.await_leader() as usize;
+    let d = await_details(&cluster, new_leader, "progress of the other", |d| {
+        d.members
+            .iter()
+            .filter(|m| m.id != leader as i32)
+            .all(|m| m.progress.is_some())
+    });
+    assert_eq!(d.members[leader].progress, None);
     let last = monitor.details().updated_ms;
     std::thread::sleep(Duration::from_millis(700));
     assert_eq!(monitor.details().updated_ms, last);
