@@ -1,4 +1,4 @@
-//! Rust port of the Aeron cookbook "Step-by-step RFQ server" on the `aeron-rust` release crates.
+//! Rust port of the Aeron cookbook "Step-by-step RFQ server" on the `aeron-rust` crates.
 //!
 //! - [`protocol`]: hand-written codecs for the upstream RFQ SBE schema (id 101, version 1).
 //! - [`domain`]: the pure RFQ engine (users, instruments, RFQ state machine).

@@ -2,7 +2,7 @@
 
 A complete replicated application on the cluster: a Request-For-Quote server ported from the Aeron cookbook's
 [step-by-step RFQ server](https://aeron.io/docs/step-by-step-rfq-server/protocol/). It shows how to build on the
-release crates:
+crates:
 
 - a hand-written SBE protocol;
 - a deterministic domain engine;
@@ -55,6 +55,13 @@ From the repository root, one terminal per member:
 cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 0
 cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 1
 cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 2
+```
+
+This builds the example on the crates in the same checkout, so a change under `crates/` takes effect on the next run.
+To run it on the published release instead, as your own project would, use the other manifest:
+
+```sh
+cargo run --manifest-path examples/rfq/release/Cargo.toml --bin rfq_node -- 0
 ```
 
 Each member prints its role every 2 seconds:
@@ -171,7 +178,7 @@ To write your own service the same way, see the [[Cluster Guide]].
 cargo test --manifest-path examples/rfq/Cargo.toml
 ```
 
-151 tests:
+150 tests:
 
 | Area | Tests |
 |------|-------|

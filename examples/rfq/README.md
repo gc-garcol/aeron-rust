@@ -1,7 +1,6 @@
 # RFQ example
 
-A Request-For-Quote server on Aeron Cluster, written in Rust on the [`v0.2.2`](https://github.com/gc-garcol/aeron-rust/releases/tag/v0.2.2)
-release crates. It is a port of the Aeron cookbook's
+A Request-For-Quote server on Aeron Cluster, written in Rust. It is a port of the Aeron cookbook's
 [step-by-step RFQ server](https://aeron.io/docs/step-by-step-rfq-server/protocol/)
 ([upstream code](https://github.com/aeron-io/aeron-cookbook-code/tree/main/rfq)): same SBE protocol (schema id 101),
 same commands and result codes, with the upstream bugs fixed (see [Differences from upstream](#differences-from-upstream)).
@@ -31,6 +30,16 @@ cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 0
 cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 1
 cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 2
 ```
+
+By default the example uses the crates in [`crates/`](../../crates) of the same checkout. There are two modes, with the
+same source, data directories and ports:
+
+| Mode | Manifest | Aeron crates |
+|------|----------|--------------|
+| Local (default) | `examples/rfq/Cargo.toml` | This checkout, including uncommitted changes |
+| Release | `examples/rfq/release/Cargo.toml` | The published release, pulled from GitHub by tag |
+
+In your own project, use the dependencies of the release manifest.
 
 Open the dashboard on <http://localhost:20219>. Stop a member with Ctrl-C and start it again to see an election and the
 member catching up.
@@ -76,6 +85,7 @@ Each member keeps its files in `target/rfq-example/member-<id>`. Delete that dir
 | Path | Contents |
 |------|----------|
 | `schema/protocol-codecs.xml` | Upstream SBE schema, vendored as the test oracle |
+| `release/` | Manifest for the release crates |
 | `src/protocol/` | Hand-written codecs for the 28 messages at the schema's fixed offsets |
 | `src/domain/` | `RfqEngine`: a pure, deterministic state machine that returns effects (reply, broadcast, timers) |
 | `src/service.rs` | `RfqService`: the `ClusteredService` that decodes ingress, runs the engine and applies its effects |

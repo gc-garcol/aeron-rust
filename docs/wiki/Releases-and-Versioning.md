@@ -18,4 +18,6 @@ Change the `tag` of every aeron crate in your `Cargo.toml` at once, then `cargo 
    It sets the version, points the docs at `v0.2.0`, moves the notes under the version, runs the
    gate, commits, tags and pushes.
 3. The `Release` workflow turns the tag into a GitHub Release with the CHANGELOG notes.
-4. `scripts/publish-wiki.sh` updates this wiki from `docs/wiki/`.
+4. Move `examples/rfq/release` to the new tag: change `tag` in its `Cargo.toml`, run
+   `cargo test --manifest-path examples/rfq/release/Cargo.toml` and commit it with its `Cargo.lock`.
+5. `scripts/publish-wiki.sh` updates this wiki from `docs/wiki/`.

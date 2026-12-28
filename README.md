@@ -27,6 +27,9 @@ cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 1
 cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 2
 ```
 
+This uses the crates in this checkout. To run on the published release instead, use
+`examples/rfq/release/Cargo.toml` as the manifest.
+
 1. Open <http://localhost:20219>. Members 1 and 2 serve the same page on ports `20229` and `20239`.
 2. Stop the leader with Ctrl-C and watch another member take over.
 3. Start it again and watch it catch up and rejoin.

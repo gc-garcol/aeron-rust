@@ -17,6 +17,11 @@ workspace shares one version and is released together under the tag `v<version>`
 - **RFQ example**: a dashboard of the cluster on `http://localhost:202m9`, served by every
   `rfq_node`: health, a card per member, roles over the last two minutes and an event log.
 
+### Changed
+
+- **RFQ example**: builds on the crates of the same checkout. `examples/rfq/release/Cargo.toml`
+  builds it on the published release.
+
 ## [0.2.2] - 2026-12-28
 
 ### Fixed

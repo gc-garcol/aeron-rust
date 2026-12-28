@@ -1,0 +1,39 @@
+# The RFQ example on the published release crates, as a downstream project uses them. The code is
+# the one in the parent directory, whose Cargo.toml builds it on the crates of this checkout.
+[package]
+name = "rfq-example"
+description = "Aeron cookbook RFQ server ported to Rust on the aeron-rust release crates."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+autobins = false
+autotests = false
+
+[workspace]
+
+[lib]
+path = "../src/lib.rs"
+
+[[bin]]
+name = "rfq_node"
+path = "../src/bin/rfq_node.rs"
+
+[[bin]]
+name = "rfq_admin"
+path = "../src/bin/rfq_admin.rs"
+
+[[test]]
+name = "e2e_cluster"
+path = "../tests/e2e_cluster.rs"
+
+[dependencies]
+aeron-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }
+aeron-driver = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }
+aeron-cluster = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }
+aeron-cluster-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }
+aeron-sbe = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }
+
+[lints.rust]
+unsafe_code = "forbid"

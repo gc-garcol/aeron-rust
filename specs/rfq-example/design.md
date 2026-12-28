@@ -3,8 +3,9 @@
 ## Overview
 
 The RFQ example ports the Aeron "Step-by-step RFQ server" (cookbook `rfq/`) to Rust on top of this port's crates as
-published at release `v0.1.0`. It is a standalone Cargo project at `examples/rfq/` that depends on the release by git
-tag, exactly as the README tells downstream users to do.
+published at release `v0.1.0`. It is a standalone Cargo project at `examples/rfq/` that uses the crates of the same
+checkout. A second manifest, `examples/rfq/release/Cargo.toml`, builds the same source on the release by git tag, as the
+README tells downstream users to do.
 
 Sources studied (summarised here, not copied):
 
@@ -117,8 +118,8 @@ step cargo build --manifest-path examples/rfq/Cargo.toml
 step cargo test --manifest-path examples/rfq/Cargo.toml
 ```
 
-The CI `check` job gets the same four steps (named "RFQ example ..."). Building the example fetches the
-release from GitHub; CI and developer machines have network access.
+The CI `check` job gets the same four steps (named "RFQ example ..."). A last step runs the end-to-end tests on the
+release crates, `examples/rfq/release`, which fetches the release from GitHub; CI and developer machines have network access.
 
 ## Components and Interfaces
 

@@ -73,8 +73,9 @@ user would and to be checked by the standard gate, so that it shows real downstr
 #### Acceptance Criteria
 
 1. THE RFQ_Example SHALL be a standalone Cargo project inside the repository, excluded from the root Workspace, that
-   consumes the port's crates exactly as a downstream user would: as git dependencies on
-   `https://github.com/gc-garcol/aeron-rust` pinned to the Release_Tag, never as path dependencies.
+   builds in two modes from the same source: by default (`examples/rfq/Cargo.toml`) on path dependencies to the crates
+   of the same checkout, and (`examples/rfq/release/Cargo.toml`) exactly as a downstream user would, on git
+   dependencies on `https://github.com/gc-garcol/aeron-rust` pinned to the Release_Tag.
 2. THE RFQ_Example SHALL depend only on the Release_Crates it needs, the Rust standard library and external crates
    at the exact versions already pinned in the root `Cargo.toml` (e.g. `proptest`), and SHALL commit its own
    `Cargo.lock`.
@@ -83,7 +84,8 @@ user would and to be checked by the standard gate, so that it shows real downstr
 4. THE RFQ_Example SHALL keep the RFQ domain logic (Instrument_Registry, User_Registry, RFQ_Book, RFQ_State) free of
    any dependency on networking, the media driver or the Cluster trait, so that it is testable in isolation.
 5. WHEN `scripts/gate.sh` runs, THE gate SHALL also run `cargo fmt --check`, `cargo clippy --all-targets -- -D
-   warnings`, `cargo build` and `cargo test` for the RFQ_Example and fail if any of them fails.
+   warnings`, `cargo build` and `cargo test` for the RFQ_Example, and its end-to-end tests on the Release_Crates, and
+   fail if any of them fails.
 6. THE RFQ_Example SHALL contain no `unsafe` code; IF `unsafe` is nevertheless required, THEN THE RFQ_Example SHALL
    document each block with a `// SAFETY:` comment.
 7. THE RFQ_Example SHALL use no async runtime and SHALL build on the Rust stable toolchain pinned in the repository
