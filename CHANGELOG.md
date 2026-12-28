@@ -6,6 +6,28 @@ workspace shares one version and is released together under the tag `v<version>`
 
 ## [Unreleased]
 
+### Fixed
+
+- **Cluster**: a member that stops and starts again rejoins without election errors. The join
+  position of the log is taken from where its recording was extended, not from the recording's
+  live position, which had often moved on already
+  (`followerCatchupAwait - joinPosition=… greater than logPosition=…`).
+- **Cluster**: a follower that loses the log image while the leader is alive enters an election
+  (`log disconnected from leader`), as upstream does. Before, it stayed behind forever.
+- **Cluster**: responses to one client no longer wait behind those for a client that is gone.
+  Before, new clients could time out while connecting to a healthy cluster.
+- **Cluster**: `ClusterNode` paces the log by its slowest live follower
+  (`MinMulticastFlowControl`), so a member catching up is not overrun by the leader.
+
+### Changed
+
+- **Cluster**: the default log term length of `ClusterNode` is 1 MiB, was 64 KiB. An existing
+  log keeps the term length it was recorded with.
+- **Archive**: the Archive refuses to start when the last fragment of an unstopped recording may
+  be incomplete, as upstream does, and leaves the file untouched for `ArchiveTool verify`.
+  Before (0.2.0), the fragment was dropped and zeroed, which could erase valid data that holds
+  a page of zeros.
+
 ## [0.2.1] - 2026-12-03
 
 ### Fixed
