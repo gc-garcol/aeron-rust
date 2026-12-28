@@ -34,7 +34,7 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 fn free_port() -> u16 {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     const FIRST: u32 = 21_000;
-    const COUNT: u32 = 20_000;
+    const COUNT: u32 = 11_000;
     if NEXT.load(Ordering::Relaxed) == 0 {
         let seed = std::process::id().wrapping_mul(7919)
             ^ SystemTime::now()

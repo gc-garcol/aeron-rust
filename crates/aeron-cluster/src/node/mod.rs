@@ -57,6 +57,8 @@ pub struct ClusterNodeConfig {
     pub session_timeout_ns: i64,
     pub service_count: usize,
     pub service_factory: NodeServiceFactory,
+    /// Term length of a new log recording. The leader can only resend the last half term, so a
+    /// small term makes a follower that falls behind for a moment lose the log (upstream: 64m).
     pub log_term_length: usize,
     pub consensus_channel: String,
     pub replication_channel: String,
@@ -91,7 +93,7 @@ impl ClusterNodeConfig {
             session_timeout_ns: SESSION_TIMEOUT_DEFAULT_NS,
             service_count: 1,
             service_factory,
-            log_term_length: 64 * 1024,
+            log_term_length: 1024 * 1024,
             consensus_channel: "aeron:udp?term-length=64k".into(),
             replication_channel: "aeron:udp?endpoint=localhost:0".into(),
             authenticator_supplier: None,
@@ -296,6 +298,13 @@ fn launch_driver(aeron_dir: &Path) -> Result<MediaDriver, String> {
         .set(prop::TERM_BUFFER_LENGTH, "64k")
         .set(prop::IPC_TERM_BUFFER_LENGTH, "64k")
         .set(prop::PUBLICATION_LINGER_TIMEOUT, "100ms")
+        // The log goes to every member: the slowest live follower paces it, as upstream's cluster
+        // nodes configure. With the default (max) the leader's own recording would, and a
+        // follower a window behind could never recover the data overwritten meanwhile.
+        .set(
+            prop::MULTICAST_FLOW_CONTROL_STRATEGY,
+            "io.aeron.driver.MinMulticastFlowControl",
+        )
         .set(prop::CONDUCTOR_BUFFER_LENGTH, "1049344")
         .set(prop::COUNTERS_VALUES_BUFFER_LENGTH, "1m");
     let config = DriverConfig::from_properties(&props).map_err(|e| e.to_string())?;
