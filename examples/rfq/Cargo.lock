@@ -4,8 +4,8 @@ version = 4
 
 [[package]]
 name = "aeron-agrona"
-version = "0.2.1"
-source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.1#c3f89e0414ee8e65dd472a8ea5e29224e87653ad"
+version = "0.2.2"
+source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.2#6547612a44ca56fd555d7dd274a7fd634019e387"
 dependencies = [
  "memmap2",
  "thiserror",
@@ -13,8 +13,8 @@ dependencies = [
 
 [[package]]
 name = "aeron-archive"
-version = "0.2.1"
-source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.1#c3f89e0414ee8e65dd472a8ea5e29224e87653ad"
+version = "0.2.2"
+source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.2#6547612a44ca56fd555d7dd274a7fd634019e387"
 dependencies = [
  "aeron-agrona",
  "aeron-client",
@@ -25,8 +25,8 @@ dependencies = [
 
 [[package]]
 name = "aeron-archive-client"
-version = "0.2.1"
-source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.1#c3f89e0414ee8e65dd472a8ea5e29224e87653ad"
+version = "0.2.2"
+source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.2#6547612a44ca56fd555d7dd274a7fd634019e387"
 dependencies = [
  "aeron-client",
  "aeron-sbe",
@@ -35,8 +35,8 @@ dependencies = [
 
 [[package]]
 name = "aeron-client"
-version = "0.2.1"
-source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.1#c3f89e0414ee8e65dd472a8ea5e29224e87653ad"
+version = "0.2.2"
+source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.2#6547612a44ca56fd555d7dd274a7fd634019e387"
 dependencies = [
  "aeron-agrona",
  "aeron-protocol",
@@ -46,8 +46,8 @@ dependencies = [
 
 [[package]]
 name = "aeron-cluster"
-version = "0.2.1"
-source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.1#c3f89e0414ee8e65dd472a8ea5e29224e87653ad"
+version = "0.2.2"
+source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.2#6547612a44ca56fd555d7dd274a7fd634019e387"
 dependencies = [
  "aeron-agrona",
  "aeron-archive",
@@ -61,8 +61,8 @@ dependencies = [
 
 [[package]]
 name = "aeron-cluster-client"
-version = "0.2.1"
-source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.1#c3f89e0414ee8e65dd472a8ea5e29224e87653ad"
+version = "0.2.2"
+source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.2#6547612a44ca56fd555d7dd274a7fd634019e387"
 dependencies = [
  "aeron-client",
  "aeron-sbe",
@@ -71,8 +71,8 @@ dependencies = [
 
 [[package]]
 name = "aeron-driver"
-version = "0.2.1"
-source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.1#c3f89e0414ee8e65dd472a8ea5e29224e87653ad"
+version = "0.2.2"
+source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.2#6547612a44ca56fd555d7dd274a7fd634019e387"
 dependencies = [
  "aeron-agrona",
  "aeron-protocol",
@@ -83,8 +83,8 @@ dependencies = [
 
 [[package]]
 name = "aeron-protocol"
-version = "0.2.1"
-source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.1#c3f89e0414ee8e65dd472a8ea5e29224e87653ad"
+version = "0.2.2"
+source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.2#6547612a44ca56fd555d7dd274a7fd634019e387"
 dependencies = [
  "aeron-agrona",
  "thiserror",
@@ -92,8 +92,8 @@ dependencies = [
 
 [[package]]
 name = "aeron-sbe"
-version = "0.2.1"
-source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.1#c3f89e0414ee8e65dd472a8ea5e29224e87653ad"
+version = "0.2.2"
+source = "git+https://github.com/gc-garcol/aeron-rust?tag=v0.2.2#6547612a44ca56fd555d7dd274a7fd634019e387"
 dependencies = [
  "roxmltree",
  "thiserror",
