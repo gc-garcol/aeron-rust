@@ -7,7 +7,9 @@
 //! egress on their response channels (Req 22.2, 23.1, 26.1-26.5).
 
 pub mod backend;
+pub mod backup;
 mod egress;
+mod recordings;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -16,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use aeron_agrona::counters::AtomicCounter;
 use aeron_archive::context::AuthenticatorSupplier;
 use aeron_archive::{Archive, ArchiveContext};
 use aeron_archive_client::{AeronArchive, ArchiveClientContext};
@@ -25,6 +28,10 @@ use aeron_driver::{DriverConfig, MediaDriver, Properties};
 use aeron_sbe::cluster::SessionMessageHeader;
 
 pub use backend::{AeronLogBackend, BackendConfig, LOG_STREAM_ID};
+pub use backup::{
+    BackupState, BackupStatus, BackupView, ClusterBackup, ClusterBackupConfig,
+    ClusterBackupEventsListener, ReplayStart, SourceType,
+};
 
 use crate::cluster_member::{ClusterMember, NULL_VALUE};
 use crate::consensus::{
@@ -43,6 +50,8 @@ pub type NodeServiceFactory = Arc<dyn Fn(i32, i32) -> Box<dyn ClusteredService> 
 
 /// `AeronCluster.Configuration.INGRESS_STREAM_ID_DEFAULT`.
 pub const INGRESS_STREAM_ID: i32 = 101;
+/// `ClusteredServiceContainer.Configuration.CLUSTER_ID_DEFAULT`.
+const CLUSTER_ID: i32 = 0;
 
 /// Member configuration (`ConsensusModule.Context` and friends, subset).
 #[derive(Clone)]
@@ -266,6 +275,36 @@ fn launch_driver(aeron_dir: &Path) -> Result<MediaDriver, String> {
     MediaDriver::launch(config).map_err(|e| e.to_string())
 }
 
+/// `control_channel`: where other processes reach the archive, if at all.
+fn launch_archive(
+    archive_dir: &Path,
+    aeron_dir: &Path,
+    control_channel: Option<String>,
+    replication_channel: &str,
+    archive_id: Option<i64>,
+) -> Result<Archive, String> {
+    let mut ctx = ArchiveContext::new(archive_dir, aeron_dir);
+    ctx.control_channel = control_channel;
+    ctx.replication_channel = replication_channel.to_string();
+    ctx.archive_id = archive_id;
+    ctx.segment_file_length = 16 * 1024 * 1024;
+    Archive::launch(ctx).map_err(|e| e.to_string())
+}
+
+/// Adds a counter of this cluster (`ClusterCounters.allocate`): its key is the cluster id.
+fn allocate_counter(
+    aeron: &Aeron,
+    type_id: i32,
+    name: &str,
+) -> Result<AtomicCounter<'static>, String> {
+    let label = format!("{name} - clusterId={CLUSTER_ID}");
+    let (_, counter_id) = aeron
+        .add_counter(type_id, &CLUSTER_ID.to_le_bytes(), &label)
+        .map_err(|e| e.to_string())?;
+    AtomicCounter::new(aeron.counters_reader().values_buffer(), counter_id)
+        .map_err(|e| e.to_string())
+}
+
 fn run(
     config: &ClusterNodeConfig,
     stop: &AtomicBool,
@@ -288,15 +327,16 @@ fn run(
         .ok_or("member not in cluster members")?;
 
     let mut driver = launch_driver(&aeron_dir)?;
-    let mut archive_ctx = ArchiveContext::new(&archive_dir, &aeron_dir);
-    archive_ctx.control_channel = Some(format!(
-        "aeron:udp?endpoint={}",
-        this_member.archive_endpoint
-    ));
-    archive_ctx.replication_channel = config.replication_channel.clone();
-    archive_ctx.archive_id = Some(config.member_id as i64);
-    archive_ctx.segment_file_length = 16 * 1024 * 1024;
-    let mut archive = Archive::launch(archive_ctx).map_err(|e| e.to_string())?;
+    let mut archive = launch_archive(
+        &archive_dir,
+        &aeron_dir,
+        Some(format!(
+            "aeron:udp?endpoint={}",
+            this_member.archive_endpoint
+        )),
+        &config.replication_channel,
+        Some(config.member_id as i64),
+    )?;
 
     let result = (|| -> Result<(), String> {
         let mut ctx = Context::new(&aeron_dir);
@@ -337,7 +377,7 @@ fn run(
                 log_term_length: config.log_term_length,
                 log_mtu: 1408,
                 replication_channel: config.replication_channel.clone(),
-                archive_control_stream_id: 10,
+                archive_control_stream_id: backend::ARCHIVE_CONTROL_STREAM_ID,
                 file_sync_level: 0,
             },
         )?;

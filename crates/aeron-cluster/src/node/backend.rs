@@ -18,14 +18,13 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use aeron_agrona::counters::{AtomicCounter, RECORD_ALLOCATED};
-use aeron_archive::segment::RecordingReader;
+use aeron_agrona::counters::AtomicCounter;
 use aeron_archive_client::{AeronArchive, RecordingSignal, ReplicationParams, SourceLocation};
 use aeron_client::{Aeron, ExclusivePublication, OfferResult};
-use aeron_protocol::counter_types::{
-    ARCHIVE_RECORDING_POSITION_TYPE_ID, CLUSTER_COMMIT_POSITION_TYPE_ID,
-};
+use aeron_protocol::counter_types::CLUSTER_COMMIT_POSITION_TYPE_ID;
 
+use super::allocate_counter;
+use super::recordings::{self, Descriptor};
 use crate::cluster_member::ClusterMember;
 use crate::consensus_module::{BackupSource, LogBackend};
 use crate::election::{FollowerJoin, ReplicationStatus, TermEntry};
@@ -35,24 +34,16 @@ use crate::snapshot::ToggleState;
 
 /// Stream id of the cluster log (`LOG_STREAM_ID_DEFAULT`).
 pub const LOG_STREAM_ID: i32 = 100;
+/// Stream id of a member's archive control requests (`CONTROL_STREAM_ID_DEFAULT`).
+pub(super) const ARCHIVE_CONTROL_STREAM_ID: i32 = 10;
 /// Stream id of snapshot recordings (`SNAPSHOT_STREAM_ID_DEFAULT`).
 pub const SNAPSHOT_STREAM_ID: i32 = 107;
-/// `ClusteredServiceContainer.Configuration.CLUSTER_ID_DEFAULT`.
-const CLUSTER_ID: i32 = 0;
 /// Initial term id of a new log recording.
 const LOG_INITIAL_TERM_ID: i32 = 0;
 /// How long to wait for the archive to start or stop a recording.
 const RECORDING_TIMEOUT: Duration = Duration::from_secs(10);
 /// Delay before retrying a failed follower log replication.
 const JOIN_RETRY_DELAY: Duration = Duration::from_millis(200);
-
-const HEADER_LENGTH: usize = 32;
-const FLAGS_OFFSET: usize = 5;
-const TYPE_OFFSET: usize = 6;
-const PAD_TYPE: u16 = 0;
-const BEGIN_FLAG: u8 = 0x80;
-const END_FLAG: u8 = 0x40;
-const FRAME_ALIGNMENT: usize = 32;
 
 /// Backend configuration.
 #[derive(Debug, Clone)]
@@ -67,18 +58,6 @@ pub struct BackendConfig {
     pub replication_channel: String,
     pub archive_control_stream_id: i32,
     pub file_sync_level: i32,
-}
-
-/// What is needed to read a recording back.
-#[derive(Debug, Clone, Copy)]
-struct Descriptor {
-    start_position: i64,
-    stop_position: i64,
-    term_length: usize,
-    segment_length: usize,
-    initial_term_id: i32,
-    mtu: usize,
-    session_id: i32,
 }
 
 /// The follower's log replication with live merge.
@@ -168,17 +147,11 @@ impl<'a> AeronLogBackend<'a> {
         let recording_log =
             RecordingLog::open(&config.cluster_dir, true).map_err(|e| e.to_string())?;
         let node_state = NodeStateFile::open(&config.cluster_dir).map_err(|e| e.to_string())?;
-        // `ClusterCounters.allocate`: the key is the cluster id.
-        let (_, counter_id) = aeron
-            .add_counter(
-                CLUSTER_COMMIT_POSITION_TYPE_ID,
-                &CLUSTER_ID.to_le_bytes(),
-                &format!("Cluster commit-pos: - clusterId={CLUSTER_ID}"),
-            )
-            .map_err(|e| e.to_string())?;
-        let commit_position =
-            AtomicCounter::new(aeron.counters_reader().values_buffer(), counter_id)
-                .map_err(|e| e.to_string())?;
+        let commit_position = allocate_counter(
+            aeron,
+            CLUSTER_COMMIT_POSITION_TYPE_ID,
+            "Cluster commit-pos:",
+        )?;
         let recording_id = recording_log.find_last_term_recording_id();
         let seed =
             (now_ms() as u64) ^ (config.member_id as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -231,55 +204,15 @@ impl<'a> AeronLogBackend<'a> {
     }
 
     fn describe(&self, recording_id: i64) -> Result<Descriptor, String> {
-        let mut found = None;
-        self.archive
-            .borrow_mut()
-            .list_recording(recording_id, |d| {
-                found = Some(Descriptor {
-                    start_position: d.start_position,
-                    stop_position: d.stop_position,
-                    term_length: d.term_buffer_length as usize,
-                    segment_length: d.segment_file_length as usize,
-                    initial_term_id: d.initial_term_id,
-                    mtu: d.mtu_length as usize,
-                    session_id: d.session_id,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-        found.ok_or_else(|| format!("unknown recording {recording_id}"))
+        recordings::describe(&mut self.archive.borrow_mut(), recording_id)
     }
 
-    /// The archive's recording position counter of `recording_id`, if it is recording.
     fn find_counter(&self, recording_id: i64) -> Option<i32> {
-        let counters = self.aeron.counters_reader();
-        let mut found = None;
-        let _ = counters.for_each(|id, type_id, key, _| {
-            if found.is_none()
-                && type_id == ARCHIVE_RECORDING_POSITION_TYPE_ID
-                && i64::from_le_bytes(key[0..8].try_into().expect("8 bytes")) == recording_id
-            {
-                found = Some(id);
-            }
-        });
-        found
+        recordings::find_counter(&self.aeron.counters_reader(), recording_id)
     }
 
-    /// A recording position counter for the session `session_id`: `(counter id, recording id)`.
     fn find_counter_by_session(&self, session_id: i32) -> Option<(i32, i64)> {
-        let counters = self.aeron.counters_reader();
-        let mut found = None;
-        let _ = counters.for_each(|id, type_id, key, _| {
-            if found.is_none()
-                && type_id == ARCHIVE_RECORDING_POSITION_TYPE_ID
-                && i32::from_le_bytes(key[8..12].try_into().expect("4 bytes")) == session_id
-            {
-                found = Some((
-                    id,
-                    i64::from_le_bytes(key[0..8].try_into().expect("8 bytes")),
-                ));
-            }
-        });
-        found
+        recordings::find_counter_by_session(&self.aeron.counters_reader(), session_id)
     }
 
     /// The active counter of the log recording, validated.
@@ -289,11 +222,7 @@ impl<'a> AeronLogBackend<'a> {
         }
         let counters = self.aeron.counters_reader();
         if let Some(id) = self.counter_id.get() {
-            let valid = counters.counter_state(id).ok() == Some(RECORD_ALLOCATED)
-                && counters.counter_type_id(id).ok() == Some(ARCHIVE_RECORDING_POSITION_TYPE_ID)
-                && counters.counter_key(id).ok().is_some_and(|k| {
-                    i64::from_le_bytes(k[0..8].try_into().expect("8 bytes")) == self.recording_id
-                });
+            let valid = recordings::is_active(&counters, id, self.recording_id);
             if valid {
                 return Some(id);
             }
@@ -499,63 +428,12 @@ impl<'a> AeronLogBackend<'a> {
         from: i64,
         to: i64,
     ) -> Vec<(i64, Vec<u8>)> {
-        let mut out = Vec::new();
-        if to <= from {
-            return out;
+        let (messages, error) =
+            recordings::read_messages(&self.config.archive_dir, recording_id, d, from, to);
+        if let Some(e) = error {
+            self.error(e);
         }
-        let mut reader = RecordingReader::new(
-            &self.config.archive_dir,
-            recording_id,
-            d.start_position,
-            d.term_length,
-            d.segment_length,
-        );
-        let mut buffer = Vec::new();
-        let mut message: Vec<u8> = Vec::new();
-        let mut position = from;
-        while position < to {
-            let covered = match reader.read(position, to, 64 * 1024, &mut buffer) {
-                Ok(n) => n,
-                Err(e) => {
-                    self.error(format!("read recording {recording_id} at {position}: {e}"));
-                    break;
-                }
-            };
-            if covered == 0 {
-                break;
-            }
-            let mut offset = 0usize;
-            let mut at = position;
-            while offset + HEADER_LENGTH <= buffer.len() {
-                let frame_length =
-                    i32::from_le_bytes(buffer[offset..offset + 4].try_into().expect("4 bytes"))
-                        as usize;
-                let frame_type = u16::from_le_bytes([
-                    buffer[offset + TYPE_OFFSET],
-                    buffer[offset + TYPE_OFFSET + 1],
-                ]);
-                if frame_type == PAD_TYPE {
-                    // Padding is returned alone and covers the rest of the read.
-                    at = position + covered as i64;
-                    break;
-                }
-                let aligned = frame_length.div_ceil(FRAME_ALIGNMENT) * FRAME_ALIGNMENT;
-                let flags = buffer[offset + FLAGS_OFFSET];
-                let payload = &buffer[offset + HEADER_LENGTH..offset + frame_length];
-                if flags & BEGIN_FLAG != 0 {
-                    message.clear();
-                }
-                message.extend_from_slice(payload);
-                at += aligned as i64;
-                if flags & END_FLAG != 0 {
-                    out.push((at, std::mem::take(&mut message)));
-                }
-                offset += aligned;
-            }
-            position += covered as i64;
-            debug_assert_eq!(at, position);
-        }
-        out
+        messages
     }
 
     fn next_random(&mut self) -> u64 {

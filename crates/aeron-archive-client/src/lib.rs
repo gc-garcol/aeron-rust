@@ -499,6 +499,25 @@ impl<'a> AeronArchive<'a> {
         Ok(subscription)
     }
 
+    /// Asks to stop a replay session without waiting for the answer.
+    pub fn request_stop_replay(&mut self, replay_session_id: i64) -> Result<()> {
+        self.ensure_open()?;
+        let mut bytes = Vec::new();
+        Message::StopReplayRequest(StopReplayRequest {
+            control_session_id: self.control_session_id,
+            correlation_id: self.aeron.next_correlation_id(),
+            replay_session_id,
+        })
+        .encode(&mut bytes)
+        .map_err(|e| ArchiveClientError::Protocol(e.to_string()))?;
+        match self.request.offer(&bytes) {
+            Ok(r) if r.is_success() => Ok(()),
+            other => Err(ArchiveClientError::Protocol(format!(
+                "stop replay not sent: {other:?}"
+            ))),
+        }
+    }
+
     /// Stops a replay session.
     pub fn stop_replay(&mut self, replay_session_id: i64) -> Result<()> {
         self.call_with(|s, c| {
@@ -850,6 +869,22 @@ impl<'a> AeronArchive<'a> {
             n += 1;
         }
         n
+    }
+
+    /// An error the archive sent for a request that is not waited for any more, such as a replay
+    /// or replication that failed later, or a lost connection (`pollForErrorResponse`).
+    pub fn poll_for_error_response(&mut self) -> Option<String> {
+        if !self.response.is_connected() {
+            return Some("not connected".into());
+        }
+        self.poll_responses();
+        let i = self.pending.iter().position(
+            |m| matches!(m, Message::ControlResponse(r) if r.code == ControlResponseCode::Error),
+        )?;
+        match self.pending.remove(i) {
+            Some(Message::ControlResponse(r)) => Some(response_error(&r).to_string()),
+            _ => None,
+        }
     }
 
     /// Waits up to the message timeout for a signal matching `pred`.
