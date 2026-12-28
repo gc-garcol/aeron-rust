@@ -1,5 +1,5 @@
 //! Members of a running 3-member cluster are stopped and started again, repeatedly, while a
-//! client keeps sending (cluster-node-restart, Req 5).
+//! client keeps sending (cluster-node-restart, Req 1, 5).
 
 use std::collections::HashMap;
 use std::net::UdpSocket;
@@ -369,6 +369,9 @@ fn restart_twice(name: &str, victim: impl Fn(i32) -> usize) {
         send_more(&cluster, BACKLOG);
         cluster.launch(id, false);
         send_more(&cluster, 20);
+        // The restarted member rejoined at the first attempt.
+        let errors = cluster.nodes[id].as_ref().unwrap().status().errors;
+        assert_eq!(errors, Vec::<String>::new(), "{}", cluster.describe());
     }
 }
 

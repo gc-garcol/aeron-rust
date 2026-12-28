@@ -85,7 +85,8 @@ struct FollowerLog {
     catchup_destination: bool,
     live_destination: bool,
     replication_id: Option<i64>,
-    joined: bool,
+    /// Where the recording joined the stream (`Image.joinPosition()`), once it has.
+    join_position: Option<i64>,
     merged: bool,
     ended: bool,
     retry_at: Option<Instant>,
@@ -322,6 +323,7 @@ impl<'a> AeronLogBackend<'a> {
                 s.correlation_id,
                 s.recording_id,
                 s.subscription_id,
+                s.position,
                 s.signal,
             );
         }
@@ -357,6 +359,7 @@ impl<'a> AeronLogBackend<'a> {
         correlation_id: i64,
         recording_id: i64,
         subscription_id: i64,
+        position: i64,
         signal: RecordingSignal,
     ) {
         let is_replication = self
@@ -381,8 +384,10 @@ impl<'a> AeronLogBackend<'a> {
         } else {
             let f = self.follower.as_mut().expect("follower");
             match signal {
-                RecordingSignal::Replicate | RecordingSignal::Extend => {
-                    f.joined = true;
+                // REPLICATE only creates the recording; EXTEND carries the position at which
+                // the image joined it.
+                RecordingSignal::Extend => {
+                    f.join_position = Some(position);
                     f.subscription_id = Some(subscription_id);
                 }
                 RecordingSignal::Merge => f.merged = true,
@@ -436,7 +441,7 @@ impl<'a> AeronLogBackend<'a> {
             Ok(id) => {
                 f.replication_id = Some(id);
                 f.ended = false;
-                f.joined = false;
+                f.join_position = None;
                 f.merged = false;
                 f.retry_at = None;
             }
@@ -798,7 +803,7 @@ impl LogBackend for AeronLogBackend<'_> {
             catchup_destination: catchup,
             live_destination: false,
             replication_id: None,
-            joined: false,
+            join_position: None,
             merged: false,
             ended: false,
             retry_at: None,
@@ -830,17 +835,9 @@ impl LogBackend for AeronLogBackend<'_> {
             self.start_follower_replication();
         }
         let f = self.follower.as_ref().expect("follower");
-        let position = self.append_position();
-        if f.joined && !f.ended {
-            FollowerJoin::Joined {
-                join_position: position,
-            }
-        } else if f.replication_id.is_some() {
-            FollowerJoin::Pending {
-                join_position: position,
-            }
-        } else {
-            FollowerJoin::NoImage
+        match f.join_position {
+            Some(join_position) if !f.ended => FollowerJoin::Joined { join_position },
+            _ => FollowerJoin::NoImage,
         }
     }
 
