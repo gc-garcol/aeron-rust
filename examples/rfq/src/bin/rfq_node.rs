@@ -9,7 +9,7 @@
 //!
 //! Each member keeps its log and snapshots under `target/rfq-example/member-<id>` across
 //! restarts. Type `snapshot` in the leader's terminal to take a cluster snapshot.
-//! Its status is served as JSON on `http://localhost:202<id>9/status`.
+//! The dashboard of the whole cluster is on `http://localhost:202<id>9`.
 
 use std::io::BufRead;
 use std::sync::mpsc::{self, TryRecvError};
@@ -54,9 +54,9 @@ fn main() {
 
     let served = Arc::new(Mutex::new(status_json(member_id, &node.status())));
     match serve(dashboard_port(member_id), Arc::clone(&served)) {
-        Ok(address) => println!("status: http://localhost:{}/status", address.port()),
+        Ok(address) => println!("dashboard: http://localhost:{}", address.port()),
         // The member works without it.
-        Err(e) => eprintln!("no status page on port {}: {e}", dashboard_port(member_id)),
+        Err(e) => eprintln!("no dashboard on port {}: {e}", dashboard_port(member_id)),
     }
 
     let (lines, input) = mpsc::channel::<String>();

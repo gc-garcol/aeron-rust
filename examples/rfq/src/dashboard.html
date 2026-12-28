@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RFQ cluster</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #f6f6f5; --surface: #fff; --line: #e3e3e1; --track: #efefef;
+  --text: #191919; --muted: #666;
+  --leader: #1b64be; --follower: #84b9f3; --election: #fbb315; --down: #dc3c3d;
+  --on-leader: #fff; --on-follower: #191919;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #111; --surface: #191919; --line: #333; --track: #2a2a2a;
+    --text: #efefef; --muted: #9c9c9c;
+    --leader: #84b9f3; --follower: #1757ac;
+    --on-leader: #191919; --on-follower: #fff;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 28px 20px 48px; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 16px; margin: 32px 0 10px; }
+.health { display: flex; align-items: center; gap: 10px; margin: 4px 0 22px; color: var(--muted); }
+.health strong { color: var(--text); }
+.dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--c, var(--muted)); }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.cards { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+.card { padding: 16px 18px; }
+.card header { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+.card h3 { font-size: 16px; margin: 0; flex: 1; }
+dl { display: grid; grid-template-columns: 1fr auto; gap: 3px 12px; margin: 0; }
+dt { color: var(--muted); }
+dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.stale dl { opacity: .45; }
+.error { margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--line);
+  font-size: 13px; overflow-wrap: anywhere; }
+.timeline { padding: 16px 18px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 12px; font-size: 13px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.row { display: grid; grid-template-columns: 88px 1fr; align-items: center; margin-bottom: 8px; }
+.track { position: relative; height: 24px; background: var(--track); border-radius: 4px; overflow: hidden; }
+.seg { position: absolute; top: 0; bottom: 0; background: var(--c); color: var(--ink);
+  border-right: 2px solid var(--surface); font-size: 12px; line-height: 24px; padding-left: 7px;
+  overflow: hidden; white-space: nowrap; }
+.axis { display: flex; justify-content: space-between; margin-left: 88px; font-size: 12px; color: var(--muted); }
+.log { max-height: 300px; overflow: auto; }
+table { width: 100%; border-collapse: collapse; }
+td, th { text-align: left; padding: 7px 18px; border-bottom: 1px solid var(--line); }
+th { font-size: 13px; font-weight: 500; color: var(--muted); position: sticky; top: 0; background: var(--surface); }
+tr:last-child td { border-bottom: 0; }
+td:first-child { font-variant-numeric: tabular-nums; white-space: nowrap; width: 1%; }
+td:nth-child(2) { white-space: nowrap; width: 1%; }
+.Leader { --c: var(--leader); --ink: var(--on-leader); }
+.Follower { --c: var(--follower); --ink: var(--on-follower); }
+.Election { --c: var(--election); --ink: #191919; }
+.Down { --c: var(--down); --ink: #fff; }
+.good { --c: #0aac23; } .warning { --c: var(--election); } .critical { --c: var(--down); }
+</style>
+</head>
+<body>
+<main>
+  <h1>RFQ cluster</h1>
+  <div class="health" role="status"><span class="dot" id="dot"></span><span id="health">Connecting…</span></div>
+  <div class="cards" id="cards"></div>
+  <h2>Roles over the last 2 minutes</h2>
+  <div class="panel timeline">
+    <div class="legend" id="legend"></div>
+    <div id="rows"></div>
+    <div class="axis"><span>2 min ago</span><span>1 min ago</span><span>now</span></div>
+  </div>
+  <h2>Events since this page was opened</h2>
+  <div class="panel log"><table>
+    <thead><tr><th>Time</th><th>Member</th><th>Event</th></tr></thead>
+    <tbody id="events"></tbody>
+  </table></div>
+</main>
+<script>
+'use strict';
+const PORTS = [20219, 20229, 20239];
+const POLL_MS = 500, TIMEOUT_MS = 1500, WINDOW_MS = 120000, MAX_EVENTS = 200;
+const STATES = ['Leader', 'Follower', 'Election', 'Down'];
+const QUORUM = Math.floor(PORTS.length / 2) + 1;
+
+const $ = id => document.getElementById(id);
+const el = (tag, className, text) => {
+  const e = document.createElement(tag);
+  if (className) e.className = className;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const number = n => n.toLocaleString('en-US');
+
+// status: the last answer; state: one of STATES; segments: its history for the timeline.
+const members = PORTS.map((port, id) => ({ id, port, status: null, state: null, segments: [] }));
+
+const stateOf = s => !s ? 'Down'
+  : s.election !== null || s.role === null || s.role === 'Candidate' ? 'Election' : s.role;
+
+function log(member, text) {
+  const row = el('tr');
+  row.append(el('td', '', new Date().toLocaleTimeString('en-GB')), el('td', '', `Member ${member.id}`), el('td', '', text));
+  $('events').prepend(row);
+  while ($('events').rows.length > MAX_EVENTS) $('events').deleteRow(-1);
+}
+
+function update(member, status) {
+  const now = Date.now(), before = member.status, state = stateOf(status);
+  if (state !== member.state) {
+    const text = {
+      Leader: () => `Leader of term ${status.term}`,
+      Follower: () => `Follower of member ${status.leader} in term ${status.term}`,
+      Election: () => 'In an election',
+      Down: () => member.state === null ? 'Not running' : 'Stopped answering',
+    }[state]();
+    log(member, member.state === 'Down' ? `Started: ${text[0].toLowerCase()}${text.slice(1)}` : text);
+    if (member.segments.length) member.segments.at(-1).to = now;
+    member.segments.push({ state, from: now, to: now });
+    member.state = state;
+  } else if (status && before && status.term !== before.term) {
+    log(member, `Moved to term ${status.term}, leader is member ${status.leader}`);
+  }
+  if (status && before && status.snapshots > before.snapshots) {
+    log(member, `Snapshot taken at position ${number(status.lastSnapshot.position)}`);
+  }
+  member.segments.at(-1).to = now;
+  member.segments = member.segments.filter(s => s.to > now - WINDOW_MS);
+  if (status) member.status = status;
+}
+
+function health() {
+  const up = members.filter(m => m.state !== 'Down');
+  const leader = members.filter(m => m.state === 'Leader').sort((a, b) => b.status.term - a.status.term)[0];
+  const following = leader ? members.filter(m => m === leader
+    || m.state === 'Follower' && m.status.leader === leader.id && m.status.term === leader.status.term) : [];
+  const count = `${up.length} of ${members.length} members running`;
+  if (up.length < QUORUM) return ['critical', 'No quorum', `${count}, ${QUORUM} needed to elect a leader`];
+  if (following.length < QUORUM) return ['warning', 'Electing a leader', count];
+  const led = `member ${leader.id} leads term ${leader.status.term}`;
+  return following.length === members.length ? ['good', 'Healthy', `${count}, ${led}`]
+    : ['warning', 'Degraded', `${following.length} of ${members.length} members in the cluster, ${led}`];
+}
+
+function card(m) {
+  const s = m.status, down = m.state === 'Down';
+  const c = el('section', `panel card ${m.state}${down ? ' stale' : ''}`), head = el('header');
+  head.append(el('span', 'dot'), el('h3', '', `Member ${m.id}`), el('span', '', m.state));
+  c.append(head);
+  if (!s) { c.append(el('div', '', `Nothing answers on port ${m.port}.`)); return c; }
+  const list = el('dl');
+  const rows = [
+    ['Term', number(s.term)],
+    ['Leader', s.leader === null ? 'none' : `member ${s.leader}`],
+    ['Election', s.election ?? 'none'],
+    ['Commit position', number(s.commit)],
+    ['Log position', number(s.append)],
+    ['Client sessions', number(s.sessions)],
+    ['Snapshots since start', number(s.snapshots)],
+    ['Errors since start', number(s.errors)],
+  ];
+  for (const [name, value] of rows) list.append(el('dt', '', name), el('dd', '', value));
+  c.append(list);
+  if (down) c.append(el('div', 'error', 'Not running. These are its last known values.'));
+  else if (s.lastError) c.append(el('div', 'error', `Last error: ${s.lastError}`));
+  return c;
+}
+
+function draw() {
+  const now = Date.now(), start = now - WINDOW_MS;
+  const [level, title, detail] = health();
+  $('dot').className = `dot ${level}`;
+  $('health').replaceChildren(el('strong', '', title), ` · ${detail}`);
+  document.title = `${title} · RFQ cluster`;
+  $('cards').replaceChildren(...members.map(card));
+  $('rows').replaceChildren(...members.map(m => {
+    const row = el('div', 'row'), track = el('div', 'track');
+    for (const s of m.segments) {
+      const from = Math.max(s.from, start), to = s === m.segments.at(-1) ? now : s.to;
+      const share = (to - from) / WINDOW_MS, seg = el('div', `seg ${s.state}`, share > .09 ? s.state : '');
+      seg.style.left = `${(from - start) / WINDOW_MS * 100}%`;
+      seg.style.width = `${share * 100}%`;
+      seg.title = `Member ${m.id}: ${s.state} for ${Math.round((to - s.from) / 1000)} s`;
+      track.append(seg);
+    }
+    row.append(el('div', '', `Member ${m.id}`), track);
+    return row;
+  }));
+}
+
+async function poll() {
+  const answers = await Promise.all(members.map(m =>
+    fetch(`http://127.0.0.1:${m.port}/status`, { signal: AbortSignal.timeout(TIMEOUT_MS) })
+      .then(r => r.ok ? r.json() : null).catch(() => null)));
+  members.forEach((m, i) => update(m, answers[i]));
+  draw();
+  setTimeout(poll, POLL_MS);
+}
+
+$('legend').append(...STATES.map(s => {
+  const item = el('span');
+  item.append(el('i', `dot ${s}`), s);
+  return item;
+}));
+poll();
+</script>
+</body>
+</html>

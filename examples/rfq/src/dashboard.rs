@@ -1,8 +1,9 @@
-//! Read-only HTTP server of an `rfq_node`: the member's status as JSON.
+//! Read-only HTTP server of an `rfq_node`: the cluster dashboard on `/` and the member's status
+//! as JSON on `/status`.
 //!
 //! It listens on localhost only and answers only requests addressed to localhost, so other
-//! web sites open in the browser cannot read it. Each member serves its own status; the port
-//! is `202m9` for member `m`.
+//! web sites open in the browser cannot read it. The port is `202m9` for member `m`. Each
+//! member serves its own status; the page, the same on every member, polls all three.
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -11,6 +12,8 @@ use std::time::Duration;
 
 use aeron_cluster::node::NodeStatus;
 
+/// The dashboard: one page without external resources.
+const PAGE: &str = include_str!("dashboard.html");
 /// Largest request head that is read.
 const MAX_REQUEST: usize = 8 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -139,6 +142,7 @@ fn respond<'a>(head: &'a str, status: &Mutex<String>) -> Response<'a> {
     // The page served by one member reads the status of the others.
     let origin = header("Origin").filter(|o| o.strip_prefix("http://").is_some_and(is_local));
     match path {
+        "/" => ("200 OK", "text/html; charset=utf-8", None, PAGE.into()),
         "/status" => (
             "200 OK",
             "application/json",

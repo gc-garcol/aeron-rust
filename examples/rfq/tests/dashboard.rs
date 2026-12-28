@@ -1,4 +1,4 @@
-//! HTTP status of an `rfq_node`.
+//! Dashboard and HTTP status of an `rfq_node`.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -127,4 +127,14 @@ fn dashboard_ports_are_not_used_by_the_members() {
     for port in ports {
         assert!(!CLUSTER_MEMBERS.contains(&port.to_string()));
     }
+}
+
+#[test]
+fn serves_the_page_which_polls_every_member() {
+    let (address, _status) = server();
+    let r = request(address, "GET /", &["Host: localhost:20219"]);
+    assert!(r.starts_with("HTTP/1.1 200 OK\r\n"), "{r}");
+    assert!(r.contains("Content-Type: text/html; charset=utf-8\r\n"));
+    let ports: Vec<String> = (0..3).map(|id| dashboard_port(id).to_string()).collect();
+    assert!(r.contains(&format!("const PORTS = [{}];", ports.join(", "))));
 }
