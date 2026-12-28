@@ -29,11 +29,11 @@ name = "e2e_cluster"
 path = "../tests/e2e_cluster.rs"
 
 [dependencies]
-aeron-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }
-aeron-driver = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }
-aeron-cluster = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }
-aeron-cluster-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }
-aeron-sbe = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.2" }
+aeron-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.3" }
+aeron-driver = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.3" }
+aeron-cluster = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.3" }
+aeron-cluster-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.3" }
+aeron-sbe = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.2.3" }
 
 [lints.rust]
 unsafe_code = "forbid"
