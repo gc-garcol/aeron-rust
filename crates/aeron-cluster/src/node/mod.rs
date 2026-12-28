@@ -7,8 +7,9 @@
 //! egress on their response channels (Req 22.2, 23.1, 26.1-26.5).
 
 pub mod backend;
+mod egress;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 use aeron_archive::context::AuthenticatorSupplier;
 use aeron_archive::{Archive, ArchiveContext};
 use aeron_archive_client::{AeronArchive, ArchiveClientContext};
-use aeron_client::{Aeron, Context, FragmentAssembler, Header, Publication, Subscription};
+use aeron_client::{Aeron, Context, FragmentAssembler, Header, Subscription};
 use aeron_driver::config::prop;
 use aeron_driver::{DriverConfig, MediaDriver, Properties};
 use aeron_sbe::cluster::SessionMessageHeader;
@@ -231,52 +232,6 @@ fn now_ns() -> i64 {
         .unwrap_or(0)
 }
 
-/// Egress publications by `(channel, stream id)`, with sends retried until connected.
-struct Egress<'a> {
-    aeron: &'a Aeron,
-    publications: HashMap<(String, i32), Publication>,
-    pending: VecDeque<(String, i32, Vec<u8>, Instant)>,
-}
-
-impl Egress<'_> {
-    fn send(&mut self, channel: &str, stream_id: i32, bytes: Vec<u8>) {
-        self.pending.push_back((
-            channel.to_string(),
-            stream_id,
-            bytes,
-            Instant::now() + Duration::from_secs(5),
-        ));
-    }
-
-    fn flush(&mut self) -> usize {
-        let mut work = 0;
-        let mut retry = VecDeque::new();
-        while let Some((channel, stream, bytes, deadline)) = self.pending.pop_front() {
-            let key = (channel.clone(), stream);
-            if !self.publications.contains_key(&key) {
-                match self.aeron.add_publication(&channel, stream) {
-                    Ok(p) => {
-                        self.publications.insert(key.clone(), p);
-                    }
-                    Err(_) => continue,
-                }
-            }
-            let p = &self.publications[&key];
-            let sent = p.is_connected() && matches!(p.offer(&bytes), Ok(r) if r.is_success());
-            if sent {
-                work += 1;
-            } else if Instant::now() < deadline {
-                // Keep egress in order: retry this and everything after it next cycle.
-                retry.push_back((channel, stream, bytes, deadline));
-                retry.append(&mut self.pending);
-                break;
-            }
-        }
-        self.pending = retry;
-        work
-    }
-}
-
 fn poll_bytes(subscription: &Subscription, limit: usize) -> Vec<Vec<u8>> {
     let mut got = Vec::new();
     let mut assembler = FragmentAssembler::new(|b: &[u8], _: &Header<'_>| got.push(b.to_vec()));
@@ -418,11 +373,7 @@ fn run(
                 c
             })
             .collect();
-        let mut egress = Egress {
-            aeron: &aeron,
-            publications: HashMap::new(),
-            pending: VecDeque::new(),
-        };
+        let mut egress = egress::Egress::new(&aeron);
         status.lock().expect("status lock").started = true;
         let mut events = Vec::new();
         let mut pending_ingress: VecDeque<Vec<u8>> = VecDeque::new();
