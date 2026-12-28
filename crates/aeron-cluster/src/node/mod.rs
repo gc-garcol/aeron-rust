@@ -8,6 +8,7 @@
 
 pub mod backend;
 pub mod backup;
+mod details;
 mod egress;
 mod recordings;
 pub mod restore;
@@ -33,6 +34,10 @@ pub use backup::{
     BackupState, BackupStatus, BackupView, ClusterBackup, ClusterBackupConfig,
     ClusterBackupEventsListener, EventsListenerSupplier, ReplayStart, SourceType,
 };
+pub use details::{
+    ErrorRecord, MemberDetails, MemberProgress, NodeDetails, NodeSettings, SessionDetails,
+    SnapshotDetails, TermDetails,
+};
 pub use restore::{restore_member, RestoreError, RestoredMember};
 
 use crate::cluster_member::{ClusterMember, NULL_VALUE};
@@ -54,6 +59,8 @@ pub type NodeServiceFactory = Arc<dyn Fn(i32, i32) -> Box<dyn ClusteredService> 
 pub const INGRESS_STREAM_ID: i32 = 101;
 /// `ClusteredServiceContainer.Configuration.CLUSTER_ID_DEFAULT`.
 const CLUSTER_ID: i32 = 0;
+/// How often [`NodeDetails`] are written.
+const DETAILS_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Member configuration (`ConsensusModule.Context` and friends, subset).
 #[derive(Clone)]
@@ -136,20 +143,65 @@ enum Command {
     Toggle(ToggleState),
 }
 
+/// What the member's thread and its handles share.
+#[derive(Default)]
+struct Shared {
+    stop: AtomicBool,
+    paused: AtomicBool,
+    status: Mutex<NodeStatus>,
+    details: Mutex<NodeDetails>,
+    commands: Mutex<VecDeque<Command>>,
+}
+
+/// Watches a member from anywhere, also after the [`ClusterNode`] was closed.
+#[derive(Clone)]
+pub struct NodeMonitor {
+    member_id: i32,
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for NodeMonitor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeMonitor")
+            .field("member_id", &self.member_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl NodeMonitor {
+    pub fn member_id(&self) -> i32 {
+        self.member_id
+    }
+
+    pub fn status(&self) -> NodeStatus {
+        self.shared.status.lock().expect("status lock").clone()
+    }
+
+    /// More about the member, updated twice a second.
+    pub fn details(&self) -> NodeDetails {
+        self.shared.details.lock().expect("details lock").clone()
+    }
+
+    /// Sets the cluster control toggle (e.g. SNAPSHOT).
+    pub fn set_control_toggle(&self, state: ToggleState) {
+        self.shared
+            .commands
+            .lock()
+            .expect("commands lock")
+            .push_back(Command::Toggle(state));
+    }
+}
+
 /// A running member; stops when dropped.
 pub struct ClusterNode {
-    member_id: i32,
-    stop: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
-    status: Arc<Mutex<NodeStatus>>,
-    commands: Arc<Mutex<VecDeque<Command>>>,
+    monitor: NodeMonitor,
     handle: Option<JoinHandle<()>>,
 }
 
 impl std::fmt::Debug for ClusterNode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClusterNode")
-            .field("member_id", &self.member_id)
+            .field("member_id", &self.monitor.member_id)
             .finish_non_exhaustive()
     }
 }
@@ -158,33 +210,26 @@ impl ClusterNode {
     /// Starts the member on a new thread; returns once its driver, archive and consensus
     /// module are up (or failed, see [`status`](Self::status)).
     pub fn launch(config: ClusterNodeConfig) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let paused = Arc::new(AtomicBool::new(false));
-        let status = Arc::new(Mutex::new(NodeStatus::default()));
-        let commands = Arc::new(Mutex::new(VecDeque::new()));
-        let member_id = config.member_id;
-        let (s, p, st, c) = (
-            Arc::clone(&stop),
-            Arc::clone(&paused),
-            Arc::clone(&status),
-            Arc::clone(&commands),
-        );
+        let monitor = NodeMonitor {
+            member_id: config.member_id,
+            shared: Arc::default(),
+        };
+        let shared = Arc::clone(&monitor.shared);
         let handle = thread::Builder::new()
-            .name(format!("cluster-node-{member_id}"))
+            .name(format!("cluster-node-{}", config.member_id))
             .spawn(move || {
-                if let Err(e) = run(&config, &s, &p, &st, &c) {
-                    let mut status = st.lock().expect("status lock");
-                    status.errors.push(format!("node failed: {e}"));
+                if let Err(e) = run(&config, &shared) {
+                    let error = format!("node failed: {e}");
+                    let mut details = shared.details.lock().expect("details lock");
+                    details.record_error(now_ns() / 1_000_000, error.clone());
+                    let mut status = shared.status.lock().expect("status lock");
+                    status.errors.push(error);
                     status.started = true;
                 }
             })
             .expect("node thread starts");
         let node = Self {
-            member_id,
-            stop,
-            paused,
-            status,
-            commands,
+            monitor,
             handle: Some(handle),
         };
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -195,35 +240,42 @@ impl ClusterNode {
     }
 
     pub fn member_id(&self) -> i32 {
-        self.member_id
+        self.monitor.member_id
     }
 
     pub fn status(&self) -> NodeStatus {
-        self.status.lock().expect("status lock").clone()
+        self.monitor.status()
+    }
+
+    /// More about the member, updated twice a second.
+    pub fn details(&self) -> NodeDetails {
+        self.monitor.details()
+    }
+
+    /// A handle to watch the member with from elsewhere.
+    pub fn monitor(&self) -> NodeMonitor {
+        self.monitor.clone()
     }
 
     /// Stops the member's agent without closing anything: it neither sends nor receives,
     /// as if partitioned from the cluster, until [`resume`](Self::resume).
     pub fn pause(&self) {
-        self.paused.store(true, Ordering::Release);
+        self.monitor.shared.paused.store(true, Ordering::Release);
     }
 
     pub fn resume(&self) {
-        self.paused.store(false, Ordering::Release);
+        self.monitor.shared.paused.store(false, Ordering::Release);
     }
 
     /// Sets the cluster control toggle (e.g. SNAPSHOT).
     pub fn set_control_toggle(&self, state: ToggleState) {
-        self.commands
-            .lock()
-            .expect("commands lock")
-            .push_back(Command::Toggle(state));
+        self.monitor.set_control_toggle(state);
     }
 
     /// Stops the member; its directories stay for a restart.
     pub fn close(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        self.paused.store(false, Ordering::Release);
+        self.monitor.shared.stop.store(true, Ordering::Release);
+        self.monitor.shared.paused.store(false, Ordering::Release);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
@@ -307,13 +359,15 @@ fn allocate_counter(
         .map_err(|e| e.to_string())
 }
 
-fn run(
-    config: &ClusterNodeConfig,
-    stop: &AtomicBool,
-    paused: &AtomicBool,
-    status: &Mutex<NodeStatus>,
-    commands: &Mutex<VecDeque<Command>>,
-) -> Result<(), String> {
+fn run(config: &ClusterNodeConfig, shared: &Shared) -> Result<(), String> {
+    let Shared {
+        stop,
+        paused,
+        status,
+        details,
+        commands,
+    } = shared;
+    *details.lock().expect("details lock") = NodeDetails::new(config, now_ns() / 1_000_000);
     if config.fresh {
         let _ = std::fs::remove_dir_all(&config.base_dir);
     }
@@ -420,12 +474,15 @@ fn run(
         let mut events = Vec::new();
         let mut pending_ingress: VecDeque<Vec<u8>> = VecDeque::new();
         let mut last_status = Instant::now();
+        let mut last_details: Option<Instant> = None;
+        let mut max_cycle = Duration::ZERO;
 
         while !stop.load(Ordering::Acquire) {
             if paused.load(Ordering::Acquire) {
                 thread::sleep(Duration::from_millis(5));
                 continue;
             }
+            let cycle_start = Instant::now();
             let now = now_ns();
             let mut work = 0;
             while let Some(c) = commands.lock().expect("commands lock").pop_front() {
@@ -492,9 +549,10 @@ fn run(
             if last_status.elapsed() >= Duration::from_millis(10) {
                 last_status = Instant::now();
                 let mut st = status.lock().expect("status lock");
+                let mut errors = Vec::new();
                 for e in events.drain(..) {
                     match e {
-                        ClusterEvent::ElectionError(m) => st.errors.push(m),
+                        ClusterEvent::ElectionError(m) => errors.push(m),
                         ClusterEvent::SnapshotTaken {
                             leadership_term_id,
                             log_position,
@@ -502,7 +560,14 @@ fn run(
                         _ => {}
                     }
                 }
-                st.errors.extend(core.backend().take_errors());
+                errors.extend(core.backend().take_errors());
+                if !errors.is_empty() {
+                    let mut details = details.lock().expect("details lock");
+                    for e in &errors {
+                        details.record_error(now / 1_000_000, e.clone());
+                    }
+                }
+                st.errors.extend(errors);
                 st.errors.dedup();
                 st.role = Some(core.role());
                 st.election_state = core.election_state();
@@ -516,6 +581,13 @@ fn run(
                 if n > 1000 {
                     st.errors.drain(..n - 1000);
                 }
+            }
+            max_cycle = max_cycle.max(cycle_start.elapsed());
+            if last_details.is_none_or(|t| t.elapsed() >= DETAILS_INTERVAL) {
+                last_details = Some(Instant::now());
+                let max_cycle_ns = std::mem::take(&mut max_cycle).as_nanos() as u64;
+                let mut details = details.lock().expect("details lock");
+                details.update(&core, now / 1_000_000, max_cycle_ns);
             }
             if work == 0 {
                 thread::sleep(Duration::from_micros(200));
