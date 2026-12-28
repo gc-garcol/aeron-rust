@@ -413,6 +413,7 @@ fn run(
 
             // Services: committed log, requests back to the module, egress.
             let commit = core.commit_position();
+            core.backend().set_commit_position(commit);
             for c in services.iter_mut() {
                 if core.election_state().is_none() {
                     c.set_role(core.role());

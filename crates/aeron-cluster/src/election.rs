@@ -507,7 +507,10 @@ impl Election {
             M::CatchupPosition(_)
             | M::StopCatchup(_)
             | M::TerminationPosition(_)
-            | M::TerminationAck(_) => Ok(()),
+            | M::TerminationAck(_)
+            | M::BackupQuery(_)
+            | M::ChallengeResponse(_)
+            | M::HeartbeatRequest(_) => Ok(()),
         }
     }
 

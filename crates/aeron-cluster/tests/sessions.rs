@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use aeron_archive::{Authenticator, SessionProxy};
+use aeron_cluster::consensus::{ConsensusMessage, ConsensusTransport};
 use aeron_cluster::consensus_module::{
     EgressMessage, IngressError, CLIENT_PROTOCOL_SEMANTIC_VERSION, SESSION_INVALID_VERSION_MSG,
     SESSION_REJECTED_MSG,
@@ -12,8 +13,8 @@ use aeron_cluster::election::Role;
 use aeron_cluster::simulation::{Simulation, SimulationConfig};
 use aeron_cluster::{ClientSession, Cluster, ClusteredService};
 use aeron_sbe::cluster::{
-    ChallengeResponse, CloseReason, EventCode, Message, SessionCloseRequest, SessionConnectRequest,
-    SessionKeepAlive,
+    BackupQuery, ChallengeResponse, CloseReason, EventCode, HeartbeatRequest, Message,
+    SessionCloseRequest, SessionConnectRequest, SessionKeepAlive,
 };
 
 type Closes = Rc<RefCell<Vec<(i32, i64, CloseReason)>>>;
@@ -415,4 +416,112 @@ fn new_leader_notifies_sessions() {
         .cluster_state()
         .sessions
         .contains_key(&id));
+}
+
+/// A cluster backup's requests are answered without sending anything to members.
+struct NoTransport;
+
+impl ConsensusTransport for NoTransport {
+    fn send(&mut self, _member_id: i32, _bytes: &[u8]) -> bool {
+        panic!("nothing to send")
+    }
+}
+
+const BACKUP_CHANNEL: &str = "aeron:udp?endpoint=backup:9030";
+
+fn backup_query(correlation_id: i64, credentials: &[u8], version: i32) -> ConsensusMessage {
+    ConsensusMessage::BackupQuery(BackupQuery {
+        correlation_id,
+        response_stream_id: 108,
+        version,
+        log_position: i64::MAX,
+        response_channel: BACKUP_CHANNEL.into(),
+        encoded_credentials: credentials.to_vec(),
+    })
+}
+
+/// Hands `message` to `member` as a cluster backup's and returns what it answers.
+fn ask(sim: &mut Simulation, member: i32, message: &ConsensusMessage) -> Vec<Message> {
+    let now = sim.now_ns();
+    sim.node_mut(member)
+        .unwrap()
+        .on_message(&mut NoTransport, message, now);
+    for _ in 0..20 {
+        sim.step();
+    }
+    egress(sim, member)
+        .into_iter()
+        .filter(|(e, _)| e.response_channel == BACKUP_CHANNEL)
+        .map(|(e, m)| {
+            assert_eq!(e.response_stream_id, 108);
+            m
+        })
+        .collect()
+}
+
+#[test]
+fn every_member_answers_a_backup_query() {
+    let (mut sim, _, _, leader) = cluster(20);
+    for member in 0..3 {
+        let query = backup_query(40, b"", CLIENT_PROTOCOL_SEMANTIC_VERSION);
+        let answers = ask(&mut sim, member, &query);
+        let [Message::BackupResponse(r)] = answers.as_slice() else {
+            panic!("{answers:?}")
+        };
+        assert_eq!(r.correlation_id, 40);
+        assert_eq!((r.member_id, r.leader_member_id), (member, leader));
+        assert_eq!(r.log_leadership_term_id, r.last_leadership_term_id);
+        assert_eq!(r.cluster_members.split('|').count(), 3);
+        assert!(r.snapshots.is_empty());
+    }
+    let heartbeat = ConsensusMessage::HeartbeatRequest(HeartbeatRequest {
+        correlation_id: 41,
+        response_stream_id: 108,
+        response_channel: BACKUP_CHANNEL.into(),
+        encoded_credentials: Vec::new(),
+    });
+    let answers = ask(&mut sim, leader, &heartbeat);
+    assert!(
+        matches!(answers.as_slice(), [Message::HeartbeatResponse(r)] if r.correlation_id == 41),
+        "{answers:?}"
+    );
+}
+
+#[test]
+fn backup_query_of_another_version_is_an_error() {
+    let (mut sim, _, _, leader) = cluster(21);
+    let answers = ask(&mut sim, leader, &backup_query(1, b"", 1 << 16));
+    let [Message::SessionEvent(e)] = answers.as_slice() else {
+        panic!("{answers:?}")
+    };
+    assert_eq!((e.code, e.correlation_id), (EventCode::Error, 1));
+    assert_eq!(e.detail, SESSION_INVALID_VERSION_MSG);
+}
+
+#[test]
+fn backup_queries_are_authenticated() {
+    let (mut sim, _, _, leader) = cluster(22);
+    sim.node_mut(leader)
+        .unwrap()
+        .set_authenticator(Box::new(ChallengeAuth::default()));
+    let version = CLIENT_PROTOCOL_SEMANTIC_VERSION;
+    let answers = ask(&mut sim, leader, &backup_query(1, b"bad", version));
+    assert!(
+        matches!(answers.as_slice(), [Message::SessionEvent(e)] if e.code == EventCode::AuthenticationRejected),
+        "{answers:?}"
+    );
+    let answers = ask(&mut sim, leader, &backup_query(2, b"who?", version));
+    let [Message::Challenge(c)] = answers.as_slice() else {
+        panic!("{answers:?}")
+    };
+    let response = ConsensusMessage::ChallengeResponse(ChallengeResponse {
+        correlation_id: 3,
+        cluster_session_id: c.cluster_session_id,
+        encoded_credentials: b"secret".to_vec(),
+    });
+    let answers = ask(&mut sim, leader, &response);
+    assert!(
+        matches!(answers.as_slice(), [Message::BackupResponse(r)] if r.correlation_id == 3),
+        "{answers:?}"
+    );
 }

@@ -18,14 +18,16 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use aeron_agrona::counters::RECORD_ALLOCATED;
+use aeron_agrona::counters::{AtomicCounter, RECORD_ALLOCATED};
 use aeron_archive::segment::RecordingReader;
 use aeron_archive_client::{AeronArchive, RecordingSignal, ReplicationParams, SourceLocation};
 use aeron_client::{Aeron, ExclusivePublication, OfferResult};
-use aeron_protocol::counter_types::ARCHIVE_RECORDING_POSITION_TYPE_ID;
+use aeron_protocol::counter_types::{
+    ARCHIVE_RECORDING_POSITION_TYPE_ID, CLUSTER_COMMIT_POSITION_TYPE_ID,
+};
 
 use crate::cluster_member::ClusterMember;
-use crate::consensus_module::LogBackend;
+use crate::consensus_module::{BackupSource, LogBackend};
 use crate::election::{FollowerJoin, ReplicationStatus, TermEntry};
 use crate::node_state::NodeStateFile;
 use crate::recording_log::{RecordingLog, Snapshot, ENTRY_TYPE_SNAPSHOT, NULL_VALUE};
@@ -35,6 +37,8 @@ use crate::snapshot::ToggleState;
 pub const LOG_STREAM_ID: i32 = 100;
 /// Stream id of snapshot recordings (`SNAPSHOT_STREAM_ID_DEFAULT`).
 pub const SNAPSHOT_STREAM_ID: i32 = 107;
+/// `ClusteredServiceContainer.Configuration.CLUSTER_ID_DEFAULT`.
+const CLUSTER_ID: i32 = 0;
 /// Initial term id of a new log recording.
 const LOG_INITIAL_TERM_ID: i32 = 0;
 /// How long to wait for the archive to start or stop a recording.
@@ -109,6 +113,8 @@ pub struct AeronLogBackend<'a> {
     this_member: ClusterMember,
     recording_log: RecordingLog,
     node_state: NodeStateFile,
+    /// Shows the commit position; the archive bounds cluster backups' replays by it.
+    commit_position: AtomicCounter<'static>,
     recording_id: i64,
     descriptor: Option<Descriptor>,
     /// Recorded position when the recording is not active.
@@ -162,6 +168,17 @@ impl<'a> AeronLogBackend<'a> {
         let recording_log =
             RecordingLog::open(&config.cluster_dir, true).map_err(|e| e.to_string())?;
         let node_state = NodeStateFile::open(&config.cluster_dir).map_err(|e| e.to_string())?;
+        // `ClusterCounters.allocate`: the key is the cluster id.
+        let (_, counter_id) = aeron
+            .add_counter(
+                CLUSTER_COMMIT_POSITION_TYPE_ID,
+                &CLUSTER_ID.to_le_bytes(),
+                &format!("Cluster commit-pos: - clusterId={CLUSTER_ID}"),
+            )
+            .map_err(|e| e.to_string())?;
+        let commit_position =
+            AtomicCounter::new(aeron.counters_reader().values_buffer(), counter_id)
+                .map_err(|e| e.to_string())?;
         let recording_id = recording_log.find_last_term_recording_id();
         let seed =
             (now_ms() as u64) ^ (config.member_id as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -172,6 +189,7 @@ impl<'a> AeronLogBackend<'a> {
             this_member,
             recording_log,
             node_state,
+            commit_position,
             recording_id,
             descriptor: None,
             stopped_position: Cell::new(0),
@@ -552,6 +570,11 @@ impl<'a> AeronLogBackend<'a> {
     /// The control toggle (in-process: the node sets it through its handle).
     pub fn set_toggle(&mut self, state: ToggleState) {
         self.toggle = state;
+    }
+
+    /// Publishes the member's commit position in its counter.
+    pub fn set_commit_position(&self, position: i64) {
+        self.commit_position.set_ordered(position);
     }
 
     pub fn recording_log(&self) -> &RecordingLog {
@@ -1077,6 +1100,20 @@ impl LogBackend for AeronLogBackend<'_> {
             .filter(|e| e.is_valid && e.entry_type == ENTRY_TYPE_SNAPSHOT)
             .map(Snapshot::from)
             .collect()
+    }
+
+    fn backup_source(&self, log_position: i64, service_count: usize) -> Option<BackupSource> {
+        let last = self.recording_log.find_last_term()?;
+        Some(BackupSource {
+            log_recording_id: last.recording_id,
+            leadership_term_id: last.leadership_term_id,
+            term_base_log_position: last.term_base_log_position,
+            commit_position_counter_id: self.commit_position.id(),
+            snapshots: self
+                .recording_log
+                .find_snapshot_at_or_before_or_lowest(log_position, service_count)
+                .unwrap_or_default(),
+        })
     }
 
     fn control_toggle(&self) -> ToggleState {

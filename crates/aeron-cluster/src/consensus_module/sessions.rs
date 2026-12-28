@@ -8,11 +8,14 @@
 
 use aeron_archive::{Authenticator, SessionProxy};
 use aeron_sbe::cluster::{
-    Challenge, CloseReason, EventCode, Message, NewLeaderEvent, SessionEvent,
+    BackupResponse, BackupResponseSnapshots, Challenge, CloseReason, EventCode, HeartbeatResponse,
+    Message, NewLeaderEvent, SessionEvent,
 };
 
 use super::{ConsensusModuleCore, IngressError, LogBackend};
+use crate::cluster_member::ClusterMember;
 use crate::cluster_state::{encode_session_open_event, CmSession};
+use crate::consensus::ConsensusMessage;
 use crate::election::Role;
 
 /// Client protocol version (`AeronCluster.Configuration.PROTOCOL_SEMANTIC_VERSION`, 0.3.0).
@@ -59,6 +62,20 @@ pub(super) struct PendingSession {
     response_channel: String,
     state: PendingState,
     time_of_last_activity_ns: i64,
+}
+
+/// What a cluster backup asked for (`ClusterSession.Action`).
+#[derive(Debug, Clone, Copy)]
+enum BackupAction {
+    Backup { log_position: i64 },
+    Heartbeat,
+}
+
+/// A cluster backup's request; its session is never opened.
+#[derive(Debug, Clone)]
+pub(super) struct PendingBackup {
+    session: PendingSession,
+    action: BackupAction,
 }
 
 /// An open session whose OK SessionEvent waits for its SessionOpenEvent to commit.
@@ -279,6 +296,210 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
         }
     }
 
+    /// Runs the authenticator on a pending session that is not authenticated yet: sends its
+    /// challenge or rejection. Returns the work done, `None` when the session was rejected.
+    fn authenticate(&mut self, p: &mut PendingSession, now_ms: i64) -> Option<usize> {
+        let mut decision = Decision {
+            session_id: p.id,
+            ..Decision::default()
+        };
+        match p.state {
+            PendingState::Connected => self
+                .sessions
+                .authenticator
+                .on_connected_session(&mut decision, now_ms),
+            PendingState::Challenged => self
+                .sessions
+                .authenticator
+                .on_challenged_session(&mut decision, now_ms),
+            PendingState::Authenticated(_) => return Some(0),
+        }
+        if decision.rejected {
+            self.send_event(
+                p.id,
+                p.correlation_id,
+                p.response_stream_id,
+                &p.response_channel,
+                EventCode::AuthenticationRejected,
+                SESSION_REJECTED_MSG,
+            );
+            return None;
+        }
+        if let Some(principal) = decision.principal {
+            p.state = PendingState::Authenticated(principal);
+            return Some(1);
+        }
+        match decision.challenge {
+            Some(encoded_challenge) if p.state == PendingState::Connected => {
+                let bytes = encode(
+                    Challenge {
+                        correlation_id: p.correlation_id,
+                        cluster_session_id: p.id,
+                        encoded_challenge,
+                    }
+                    .to_bytes(),
+                );
+                self.reply(p, bytes);
+                p.state = PendingState::Challenged;
+                Some(1)
+            }
+            _ => Some(0),
+        }
+    }
+
+    fn reply(&mut self, p: &PendingSession, bytes: Vec<u8>) {
+        self.sessions.egress.push(EgressMessage {
+            cluster_session_id: p.id,
+            response_stream_id: p.response_stream_id,
+            response_channel: p.response_channel.clone(),
+            bytes,
+        });
+    }
+
+    /// A message from a cluster backup (`onBackupQuery`, `onHeartbeatRequest`,
+    /// `onChallengeResponseForBackupSession`). Every member answers, the leader and followers;
+    /// during an election nobody does and the backup asks another member.
+    pub(super) fn on_backup_message(&mut self, message: &ConsensusMessage, now_ns: i64) {
+        if self.election.is_some() {
+            return;
+        }
+        let now_ms = now_ns / 1_000_000;
+        let (action, version, correlation_id, response_stream_id, response_channel, credentials) =
+            match message {
+                ConsensusMessage::BackupQuery(q) => (
+                    BackupAction::Backup {
+                        log_position: q.log_position,
+                    },
+                    q.version,
+                    q.correlation_id,
+                    q.response_stream_id,
+                    &q.response_channel,
+                    &q.encoded_credentials,
+                ),
+                ConsensusMessage::HeartbeatRequest(q) => (
+                    BackupAction::Heartbeat,
+                    CLIENT_PROTOCOL_SEMANTIC_VERSION,
+                    q.correlation_id,
+                    q.response_stream_id,
+                    &q.response_channel,
+                    &q.encoded_credentials,
+                ),
+                ConsensusMessage::ChallengeResponse(r) => {
+                    if let Some(p) = self.sessions.pending_backups.iter_mut().find(|p| {
+                        p.session.id == r.cluster_session_id
+                            && p.session.state == PendingState::Challenged
+                    }) {
+                        // The backup waits for the answer to this message from now on.
+                        p.session.correlation_id = r.correlation_id;
+                        p.session.time_of_last_activity_ns = now_ns;
+                        self.sessions.authenticator.on_challenge_response(
+                            r.cluster_session_id,
+                            &r.encoded_credentials,
+                            now_ms,
+                        );
+                    }
+                    return;
+                }
+                _ => return,
+            };
+        if major(version) != major(CLIENT_PROTOCOL_SEMANTIC_VERSION) {
+            self.send_event(
+                -1,
+                correlation_id,
+                response_stream_id,
+                response_channel,
+                EventCode::Error,
+                SESSION_INVALID_VERSION_MSG,
+            );
+            return;
+        }
+        self.sessions
+            .authenticator
+            .on_connect_request(-1, credentials, now_ms);
+        self.sessions.pending_backups.push(PendingBackup {
+            session: PendingSession {
+                id: -1,
+                correlation_id,
+                response_stream_id,
+                response_channel: response_channel.clone(),
+                state: PendingState::Connected,
+                time_of_last_activity_ns: now_ns,
+            },
+            action,
+        });
+    }
+
+    /// Answers authenticated cluster backups (`processPendingBackupSessions`). As upstream's
+    /// default authorisation, whoever authenticates may take a backup.
+    pub(super) fn process_pending_backups(&mut self, now_ns: i64) -> usize {
+        let timeout = self.sessions.timeout_ns;
+        let mut work = 0;
+        for mut p in std::mem::take(&mut self.sessions.pending_backups) {
+            if now_ns > p.session.time_of_last_activity_ns + timeout {
+                work += 1;
+                continue;
+            }
+            match self.authenticate(&mut p.session, now_ns / 1_000_000) {
+                Some(n) => work += n,
+                None => {
+                    work += 1;
+                    continue;
+                }
+            }
+            if !matches!(p.session.state, PendingState::Authenticated(_)) {
+                self.sessions.pending_backups.push(p);
+                continue;
+            }
+            let correlation_id = p.session.correlation_id;
+            let bytes = match p.action {
+                BackupAction::Heartbeat => {
+                    Some(encode(HeartbeatResponse { correlation_id }.to_bytes()))
+                }
+                BackupAction::Backup { log_position } => {
+                    self.backup_response(correlation_id, log_position)
+                }
+            };
+            if let Some(bytes) = bytes {
+                self.reply(&p.session, bytes);
+            }
+            work += 1;
+        }
+        work
+    }
+
+    fn backup_response(&self, correlation_id: i64, log_position: i64) -> Option<Vec<u8>> {
+        let source = self
+            .backend
+            .backup_source(log_position, self.service_count)?;
+        Some(encode(
+            BackupResponse {
+                correlation_id,
+                log_recording_id: source.log_recording_id,
+                log_leadership_term_id: source.leadership_term_id,
+                log_term_base_log_position: source.term_base_log_position,
+                last_leadership_term_id: source.leadership_term_id,
+                last_term_base_log_position: source.term_base_log_position,
+                commit_position_counter_id: source.commit_position_counter_id,
+                leader_member_id: self.st.leader_member_id.unwrap_or(-1),
+                member_id: self.st.member_id,
+                snapshots: source
+                    .snapshots
+                    .iter()
+                    .map(|s| BackupResponseSnapshots {
+                        recording_id: s.recording_id,
+                        leadership_term_id: s.leadership_term_id,
+                        term_base_log_position: s.term_base_log_position,
+                        log_position: s.log_position,
+                        timestamp: s.timestamp,
+                        service_id: s.service_id,
+                    })
+                    .collect(),
+                cluster_members: ClusterMember::encode_as_string(&self.members),
+            }
+            .to_bytes(),
+        ))
+    }
+
     /// Leader: runs the authenticator on pending sessions and opens the authenticated ones
     /// (`processPendingSessions`); drops those that time out.
     pub(super) fn process_pending_sessions(&mut self, now_ns: i64) -> usize {
@@ -300,54 +521,11 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
                 work += 1;
                 continue;
             }
-            if matches!(p.state, PendingState::Connected | PendingState::Challenged) {
-                let mut decision = Decision {
-                    session_id: p.id,
-                    ..Decision::default()
-                };
-                if p.state == PendingState::Connected {
-                    self.sessions
-                        .authenticator
-                        .on_connected_session(&mut decision, now_ms);
-                } else {
-                    self.sessions
-                        .authenticator
-                        .on_challenged_session(&mut decision, now_ms);
-                }
-                if decision.rejected {
-                    self.send_event(
-                        p.id,
-                        p.correlation_id,
-                        p.response_stream_id,
-                        &p.response_channel,
-                        EventCode::AuthenticationRejected,
-                        SESSION_REJECTED_MSG,
-                    );
+            match self.authenticate(&mut p, now_ms) {
+                Some(n) => work += n,
+                None => {
                     work += 1;
                     continue;
-                }
-                if let Some(principal) = decision.principal {
-                    p.state = PendingState::Authenticated(principal);
-                    work += 1;
-                } else if let Some(challenge) = decision.challenge {
-                    if p.state == PendingState::Connected {
-                        let bytes = encode(
-                            Challenge {
-                                correlation_id: p.correlation_id,
-                                cluster_session_id: p.id,
-                                encoded_challenge: challenge,
-                            }
-                            .to_bytes(),
-                        );
-                        self.sessions.egress.push(EgressMessage {
-                            cluster_session_id: p.id,
-                            response_stream_id: p.response_stream_id,
-                            response_channel: p.response_channel.clone(),
-                            bytes,
-                        });
-                        p.state = PendingState::Challenged;
-                        work += 1;
-                    }
                 }
             }
             if let PendingState::Authenticated(principal) = &p.state {
@@ -468,6 +646,7 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
     /// An election started: connecting clients retry against the next leader.
     pub(super) fn reset_pending_sessions(&mut self) {
         self.sessions.pending.clear();
+        self.sessions.pending_backups.clear();
         self.sessions.awaiting_open.clear();
     }
 }

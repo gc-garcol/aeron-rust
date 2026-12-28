@@ -129,6 +129,22 @@ pub trait LogBackend {
     /// The cluster control toggle counter.
     fn control_toggle(&self) -> ToggleState;
     fn set_control_toggle(&mut self, state: ToggleState);
+    /// What a cluster backup needs to copy this member's log, with the snapshots at or before
+    /// `log_position`; `None` before the first term.
+    fn backup_source(&self, log_position: i64, service_count: usize) -> Option<BackupSource>;
+}
+
+/// The log and snapshots a member offers to a cluster backup (part of a BackupResponse).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupSource {
+    pub log_recording_id: i64,
+    /// The last term of the Recording_Log.
+    pub leadership_term_id: i64,
+    pub term_base_log_position: i64,
+    /// Bounds the backup's replay of the log to what is committed.
+    pub commit_position_counter_id: i32,
+    /// The services' snapshots, then the consensus module's; empty without a snapshot.
+    pub snapshots: Vec<Snapshot>,
 }
 
 /// Consensus module configuration.
@@ -146,6 +162,8 @@ pub struct ConsensusModuleConfig {
 struct SessionState {
     authenticator: Box<dyn aeron_archive::Authenticator>,
     pending: Vec<sessions::PendingSession>,
+    /// Cluster backups waiting for the authenticator (`pendingBackupSessions`).
+    pending_backups: Vec<sessions::PendingBackup>,
     awaiting_open: Vec<sessions::AwaitingOpen>,
     egress: Vec<EgressMessage>,
     timeout_ns: i64,
@@ -782,6 +800,7 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
             sessions: SessionState {
                 authenticator: Box::new(aeron_archive::NullAuthenticator),
                 pending: Vec::new(),
+                pending_backups: Vec::new(),
                 awaiting_open: Vec::new(),
                 egress: Vec::new(),
                 timeout_ns: config.session_timeout_ns,
@@ -1272,6 +1291,9 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
             _ => work += self.follower_duty(transport, now_ns),
         }
         work += self.apply_committed();
+        if self.election.is_none() {
+            work += self.process_pending_backups(now_ns);
+        }
         if self.is_active_leader() {
             work += self.fire_timers(now_ns);
             work += self.check_control_toggle(now_ns);
@@ -1436,6 +1458,12 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
                 if current_term && m.follower_member_id == self.st.member_id {
                     self.backend.remove_catchup_destination();
                 }
+                return;
+            }
+            ConsensusMessage::BackupQuery(_)
+            | ConsensusMessage::ChallengeResponse(_)
+            | ConsensusMessage::HeartbeatRequest(_) => {
+                self.on_backup_message(message, now_ns);
                 return;
             }
             _ => {}

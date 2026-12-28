@@ -11,7 +11,7 @@ use std::rc::Rc;
 use crate::cluster_member::{ClusterMember, NULL_POSITION, NULL_VALUE};
 use crate::consensus::{ConsensusMessage, ConsensusTransport};
 use crate::consensus_module::{
-    ClusterEvent, ConsensusModuleConfig, ConsensusModuleCore, LogBackend,
+    BackupSource, ClusterEvent, ConsensusModuleConfig, ConsensusModuleCore, LogBackend,
 };
 use crate::election::{ElectionConfig, FollowerJoin, ReplicationStatus, Role, TermEntry};
 use crate::recording_log::Snapshot;
@@ -544,6 +544,21 @@ impl LogBackend for SimBackend {
         self.world.borrow().storage[&self.member_id]
             .snapshots
             .clone()
+    }
+    fn backup_source(&self, log_position: i64, service_count: usize) -> Option<BackupSource> {
+        let w = self.world.borrow();
+        let s = &w.storage[&self.member_id];
+        let last = s.terms.last()?;
+        let snapshots = crate::snapshot::latest_snapshot_set(&s.snapshots, service_count, |set| {
+            set[0].log_position <= log_position
+        });
+        Some(BackupSource {
+            log_recording_id: s.recording_id,
+            leadership_term_id: last.leadership_term_id,
+            term_base_log_position: last.term_base_log_position,
+            commit_position_counter_id: self.member_id,
+            snapshots: snapshots.unwrap_or_default(),
+        })
     }
     fn control_toggle(&self) -> ToggleState {
         self.world

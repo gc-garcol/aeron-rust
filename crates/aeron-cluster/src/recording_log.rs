@@ -474,6 +474,37 @@ impl RecordingLog {
         None
     }
 
+    /// The snapshots of the consensus module and its `service_count` services at the newest
+    /// position not after `log_position`, else those at the lowest position
+    /// (`findSnapshotAtOrBeforeOrLowest`); in log order, the consensus module last.
+    pub fn find_snapshot_at_or_before_or_lowest(
+        &self,
+        log_position: i64,
+        service_count: usize,
+    ) -> Option<Vec<Snapshot>> {
+        let set = |i: usize| {
+            let cm = &self.entries[i];
+            if !cm.is_valid_snapshot() || cm.service_id != CONSENSUS_MODULE_SERVICE_ID {
+                return None;
+            }
+            let entries = &self.entries[i.checked_sub(service_count)?..=i];
+            entries
+                .iter()
+                .all(|e| {
+                    e.entry_type == ENTRY_TYPE_SNAPSHOT
+                        && e.leadership_term_id == cm.leadership_term_id
+                        && e.log_position == cm.log_position
+                })
+                .then(|| entries.iter().map(Snapshot::from).collect())
+        };
+        let count = self.entries.len();
+        (0..count)
+            .rev()
+            .filter(|&i| self.entries[i].log_position <= log_position)
+            .find_map(set)
+            .or_else(|| (0..count).find_map(set))
+    }
+
     fn write_at(&self, position: u64, bytes: &[u8]) -> Result<()> {
         #[cfg(unix)]
         {
@@ -1017,6 +1048,33 @@ mod tests {
                 session_id: 9,
             })
         }
+    }
+
+    #[test]
+    fn snapshot_at_or_before_or_lowest() {
+        let d = dir("at-or-before");
+        let mut log = RecordingLog::open(&d, true).unwrap();
+        log.append_term(10, 0, 0, 100).unwrap();
+        assert_eq!(log.find_snapshot_at_or_before_or_lowest(i64::MAX, 1), None);
+        for (i, position) in [640, 1280].into_iter().enumerate() {
+            let id = 20 + 2 * i as i64;
+            log.append_snapshot(id, 0, 0, position, 200, 0).unwrap();
+            log.append_snapshot(id + 1, 0, 0, position, 200, CONSENSUS_MODULE_SERVICE_ID)
+                .unwrap();
+        }
+        let ids = |position| -> Vec<i64> {
+            log.find_snapshot_at_or_before_or_lowest(position, 1)
+                .unwrap()
+                .iter()
+                .map(|s| s.recording_id)
+                .collect()
+        };
+        assert_eq!(ids(i64::MAX), [22, 23]);
+        assert_eq!(ids(1279), [20, 21]);
+        assert_eq!(ids(0), [20, 21], "the lowest when all are later");
+        // A set without the snapshot of the second service does not count.
+        assert_eq!(log.find_snapshot_at_or_before_or_lowest(i64::MAX, 2), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -11,8 +11,9 @@ use aeron_client::{
     Aeron, AeronError, ExclusivePublication, FragmentAssembler, Header, Subscription,
 };
 use aeron_sbe::cluster::{
-    AppendPosition, BooleanType, CanvassPosition, CatchupPosition, CommitPosition, Message,
-    NewLeadershipTerm, RequestVote, StopCatchup, TerminationAck, TerminationPosition, Vote,
+    AppendPosition, BackupQuery, BooleanType, CanvassPosition, CatchupPosition, ChallengeResponse,
+    CommitPosition, HeartbeatRequest, Message, NewLeadershipTerm, RequestVote, StopCatchup,
+    TerminationAck, TerminationPosition, Vote,
 };
 
 use crate::cluster_member::ClusterMember;
@@ -46,6 +47,11 @@ pub enum ConsensusMessage {
     StopCatchup(StopCatchup),
     TerminationPosition(TerminationPosition),
     TerminationAck(TerminationAck),
+    /// From a cluster backup, not from a member.
+    BackupQuery(BackupQuery),
+    /// A cluster backup's answer to the authenticator's challenge.
+    ChallengeResponse(ChallengeResponse),
+    HeartbeatRequest(HeartbeatRequest),
 }
 
 impl ConsensusMessage {
@@ -63,6 +69,9 @@ impl ConsensusMessage {
             Self::StopCatchup(m) => m.encode(&mut out),
             Self::TerminationPosition(m) => m.encode(&mut out),
             Self::TerminationAck(m) => m.encode(&mut out),
+            Self::BackupQuery(m) => m.encode(&mut out),
+            Self::ChallengeResponse(m) => m.encode(&mut out),
+            Self::HeartbeatRequest(m) => m.encode(&mut out),
         };
         result.expect("consensus messages have bounded fields");
         out
@@ -81,6 +90,9 @@ impl ConsensusMessage {
             Message::StopCatchup(m) => Self::StopCatchup(m),
             Message::TerminationPosition(m) => Self::TerminationPosition(m),
             Message::TerminationAck(m) => Self::TerminationAck(m),
+            Message::BackupQuery(m) => Self::BackupQuery(m),
+            Message::ChallengeResponse(m) => Self::ChallengeResponse(m),
+            Message::HeartbeatRequest(m) => Self::HeartbeatRequest(m),
             _ => return None,
         })
     }
