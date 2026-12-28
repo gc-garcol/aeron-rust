@@ -43,9 +43,6 @@ To send commands, run the client and type `help`:
 cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_admin -- --user 500
 ```
 
-To back up this cluster, build a new member from the backup, or run a standby that can take over, see the
-[backup example](examples/backup).
-
 Or send them with `curl`. Start the HTTP client in another terminal:
 
 ```sh
@@ -61,6 +58,9 @@ curl localhost:20290/events                                             # what a
 ```
 
 A new RFQ expires after 30 seconds; use the id that `rfq-create` answers.
+
+To back up this cluster, build a new member from the backup, or run a standby that can take over, see the
+[backup example](examples/backup).
 
 For the smallest possible cluster, there is also an echo service:
 
