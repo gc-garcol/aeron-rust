@@ -1261,6 +1261,12 @@ impl<B: LogBackend> ConsensusModuleCore<B> {
             self.on_became_leader(now_ns);
         }
         let mut work = self.backend.poll_follower_log();
+        if work == 0 && self.st.role != Role::Leader && self.backend.is_follower_image_closed() {
+            // The leader's heartbeats still arrive on the consensus stream, so nothing else
+            // would make this member join the log again (`consensusWork`).
+            self.enter_election("log disconnected from leader", now_ns);
+            return 1;
+        }
         match self.st.role {
             Role::Leader => work += self.leader_duty(transport, now_ns),
             _ => work += self.follower_duty(transport, now_ns),

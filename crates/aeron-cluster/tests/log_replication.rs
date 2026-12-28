@@ -108,3 +108,26 @@ fn commit_needs_a_quorum() {
         assert!(leaders.len() <= 1);
     }
 }
+
+/// A follower that loses its log image while the leader stays alive must join the log again
+/// (cluster-node-restart, Req 2.1).
+#[test]
+fn follower_that_loses_the_log_joins_it_again() {
+    let (mut sim, leader, term) = stable(7);
+    let follower = (0..3).find(|i| *i != leader).unwrap();
+    sim.close_log_image(follower);
+    let mut last = 0;
+    for i in 0..20u32 {
+        last = sim.offer_ingress(leader, 1, &i.to_le_bytes()).unwrap();
+        sim.step();
+    }
+    assert!(
+        sim.run_until(10_000_000_000, |s| {
+            s.node(follower).unwrap().commit_position() >= last
+        }),
+        "follower stuck at {} of {last}",
+        sim.node(follower).unwrap().commit_position()
+    );
+    // The leader was not disturbed.
+    assert_eq!(sim.stable_leaders(), vec![(leader, term)]);
+}

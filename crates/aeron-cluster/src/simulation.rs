@@ -85,6 +85,8 @@ struct MemberLinks {
     publication: Option<LogPublication>,
     /// Follower subscription: the log session it follows and whether it joined.
     subscription: Option<(i32, Option<i32>)>,
+    /// The subscription's image was closed (see [`Simulation::close_log_image`]).
+    image_closed: bool,
     /// The subscription has a catch-up destination: the leader replays its archived log
     /// from this member's position, so the image joins there.
     catchup: bool,
@@ -322,6 +324,7 @@ impl LogBackend for SimBackend {
         let mut w = self.world.borrow_mut();
         let links = w.links.entry(self.member_id).or_default();
         links.subscription = Some((log_session_id, None));
+        links.image_closed = false;
         links.catchup = catchup;
         links.live = false;
     }
@@ -374,7 +377,7 @@ impl LogBackend for SimBackend {
         else {
             return 0;
         };
-        if !w.connected(leader, self.member_id) {
+        if !w.connected(leader, self.member_id) || w.links[&self.member_id].image_closed {
             return 0;
         }
         w.copy_log(leader, self.member_id, i64::MAX)
@@ -386,7 +389,9 @@ impl LogBackend for SimBackend {
         else {
             return false;
         };
-        !w.connected(leader, self.member_id) || w.leader_of_session(session) != Some(leader)
+        w.links[&self.member_id].image_closed
+            || !w.connected(leader, self.member_id)
+            || w.leader_of_session(session) != Some(leader)
     }
     fn has_catchup_destination(&self) -> bool {
         self.world
@@ -849,6 +854,14 @@ impl Simulation {
 
     pub fn node_mut(&mut self, id: i32) -> Option<&mut ConsensusModuleCore<SimBackend>> {
         self.nodes[id as usize].as_mut()
+    }
+
+    /// Closes the log image of follower `id` for good, as when it lost data that can no longer
+    /// be resent; consensus messages still flow.
+    pub fn close_log_image(&mut self, id: i32) {
+        if let Some(l) = self.world.borrow_mut().links.get_mut(&id) {
+            l.image_closed = true;
+        }
     }
 
     /// Splits the cluster into groups that cannot reach each other.
