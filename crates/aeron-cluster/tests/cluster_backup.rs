@@ -2,18 +2,18 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aeron_client::Aeron;
 use aeron_cluster::node::{
-    BackupState, BackupStatus, BackupView, ClusterBackup, ClusterBackupConfig,
-    ClusterBackupEventsListener, SourceType,
+    restore_member, BackupState, BackupStatus, BackupView, ClusterBackup, ClusterBackupConfig,
+    ClusterBackupEventsListener, RestoreError, SourceType,
 };
 use aeron_cluster::recording_log::Snapshot;
 use aeron_cluster::snapshot::decode_service_snapshot;
-use aeron_cluster::ToggleState;
+use aeron_cluster::{RecordingLog, ToggleState};
 use aeron_sbe::cluster::Message;
 use common::{connect, free_port, message, send, serial, Env, TestCluster, STEP_TIMEOUT};
 
@@ -226,4 +226,118 @@ fn a_catch_up_endpoint_without_a_port_is_refused() {
         "{:?}",
         status.errors
     );
+}
+
+/// A backup of a cluster that changed its leader before: messages `0..60` with a snapshot after
+/// 40, copied and stopped.
+fn backed_up_cluster(env: &Env, aeron: &Aeron) -> (TestCluster, PathBuf) {
+    let mut cluster = TestCluster::start(env);
+    send_messages(aeron, &cluster, 0..20);
+    let leader = cluster.await_leader() as usize;
+    cluster.stop(leader);
+    send_messages(aeron, &cluster, 20..40);
+    cluster.launch(leader, false);
+    send_messages(aeron, &cluster, 40..41);
+    take_snapshot(&cluster);
+    send_messages(aeron, &cluster, 41..60);
+    let dir = env.base.join("backup");
+    let mut b = TestBackup::launch(&cluster, &dir, SourceType::Any);
+    b.await_messages(60);
+    b.await_status("snapshot", |s, _| s.snapshots.len() == 1);
+
+    let error = restore_member(&dir, &env.base.join("other")).unwrap_err();
+    assert!(matches!(error, RestoreError::InUse(_)), "{error}");
+    b.backup.close();
+    (cluster, dir)
+}
+
+#[test]
+fn a_backup_replaces_a_lost_member() {
+    let _serial = serial();
+    let env = Env::new("backup-replace");
+    let aeron = env.aeron();
+    let (mut cluster, backup) = backed_up_cluster(&env, &aeron);
+    let lost = (cluster.await_leader() as usize + 1) % 3;
+    let error = restore_member(&backup, &cluster.dirs[lost]).unwrap_err();
+    assert!(matches!(error, RestoreError::NotEmpty(_)), "{error}");
+    cluster.stop(lost);
+    std::fs::remove_dir_all(&cluster.dirs[lost]).unwrap();
+    send_messages(&aeron, &cluster, 60..2_060);
+
+    let restored = restore_member(&backup, &cluster.dirs[lost]).unwrap();
+    assert!(restored.snapshot_position.is_some());
+    cluster.launch(lost, false);
+    send_messages(&aeron, &cluster, 2_060..2_080);
+    let errors = cluster.nodes[lost].as_ref().unwrap().status().errors;
+    assert_eq!(errors, Vec::<String>::new(), "{}", cluster.describe());
+
+    // It counts for the majority like any other member.
+    let leader = cluster.await_leader() as usize;
+    cluster.stop(leader);
+    send_messages(&aeron, &cluster, 2_080..2_100);
+    // Also as the leader, and after a restart.
+    cluster.launch(leader, false);
+    let other = (0..3).find(|m| *m != leader && *m != lost).unwrap();
+    send_messages(&aeron, &cluster, 2_100..2_101);
+    cluster.stop(other);
+    send_messages(&aeron, &cluster, 2_101..2_120);
+    cluster.launch(other, false);
+    send_messages(&aeron, &cluster, 2_120..2_121);
+    cluster.stop(lost);
+    cluster.launch(lost, false);
+    send_messages(&aeron, &cluster, 2_121..2_140);
+}
+
+#[test]
+fn a_backup_starts_a_new_cluster() {
+    let _serial = serial();
+    let env = Env::new("backup-new");
+    let aeron = env.aeron();
+    let (cluster, backup) = backed_up_cluster(&env, &aeron);
+    drop(cluster);
+
+    let mut cluster = TestCluster::new(&env, "restored");
+    for id in 0..3 {
+        restore_member(&backup, &cluster.dirs[id]).unwrap();
+        cluster.launch(id, false);
+    }
+    send_messages(&aeron, &cluster, 60..80);
+    let leader = cluster.await_leader() as usize;
+    cluster.stop(leader);
+    send_messages(&aeron, &cluster, 80..100);
+    cluster.launch(leader, false);
+    send_messages(&aeron, &cluster, 100..120);
+}
+
+#[test]
+fn an_interrupted_restore_is_done_again() {
+    let base = std::env::temp_dir().join(format!("aeron-restore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (backup, member) = (base.join("backup"), base.join("member"));
+    let error = restore_member(&backup, &member).unwrap_err();
+    assert!(matches!(error, RestoreError::NoBackup(_)), "{error}");
+
+    for dir in ["archive", "cluster"] {
+        std::fs::create_dir_all(backup.join(dir)).unwrap();
+    }
+    let mut log = RecordingLog::open(&backup.join("cluster"), true).unwrap();
+    let error = restore_member(&backup, &member).unwrap_err();
+    assert!(matches!(error, RestoreError::NoBackup(_)), "{error}");
+    log.append_term(0, 3, 0, 0).unwrap();
+    std::fs::write(backup.join("archive/0-0.rec"), b"log").unwrap();
+
+    // Interrupted between the two directories.
+    std::fs::create_dir_all(member.join("restore.partial/cluster")).unwrap();
+    std::fs::create_dir_all(member.join("archive")).unwrap();
+    std::fs::write(member.join("archive/9-0.rec"), b"old").unwrap();
+    let restored = restore_member(&backup, &member).unwrap();
+    assert_eq!(restored.leadership_term_id, 3);
+    assert_eq!(restored.snapshot_position, None);
+    let names: Vec<_> = std::fs::read_dir(member.join("archive"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["0-0.rec"]);
+    assert!(!member.join("restore.partial").exists());
+    let _ = std::fs::remove_dir_all(&base);
 }

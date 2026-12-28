@@ -10,6 +10,7 @@ pub mod backend;
 pub mod backup;
 mod egress;
 mod recordings;
+pub mod restore;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,7 @@ pub use backup::{
     BackupState, BackupStatus, BackupView, ClusterBackup, ClusterBackupConfig,
     ClusterBackupEventsListener, ReplayStart, SourceType,
 };
+pub use restore::{restore_member, RestoreError, RestoredMember};
 
 use crate::cluster_member::{ClusterMember, NULL_VALUE};
 use crate::consensus::{

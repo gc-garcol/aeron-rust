@@ -143,7 +143,17 @@ pub struct TestCluster {
 }
 
 impl TestCluster {
+    /// Launches three new members.
     pub fn start(env: &Env) -> Self {
+        let mut cluster = Self::new(env, "member");
+        for id in 0..3 {
+            cluster.launch(id, true);
+        }
+        cluster
+    }
+
+    /// Members in the directories `<name>-<id>`, not launched yet.
+    pub fn new(env: &Env, name: &str) -> Self {
         let mut specs = Vec::new();
         let mut ingress = Vec::new();
         for id in 0..3 {
@@ -154,19 +164,15 @@ impl TestCluster {
             ));
             ingress.push(format!("{id}=localhost:{}", p[0]));
         }
-        let mut cluster = Self {
+        Self {
             spec: specs.join("|"),
             ingress: ingress.join(","),
             dirs: (0..3)
-                .map(|i| env.base.join(format!("member-{i}")))
+                .map(|i| env.base.join(format!("{name}-{i}")))
                 .collect(),
             nodes: vec![None, None, None],
             received: Received::default(),
-        };
-        for id in 0..3 {
-            cluster.launch(id, true);
         }
-        cluster
     }
 
     /// Launches member `id`; `fresh` deletes its directories first.
