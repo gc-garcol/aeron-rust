@@ -6,6 +6,12 @@ workspace shares one version and is released together under the tag `v<version>`
 
 ## [Unreleased]
 
+### Fixed
+
+- **Cluster client**: `AeronCluster::connect` asks the members again after they all redirected it.
+  Before, a client that connected while a leader was being elected never reached the new leader
+  and timed out.
+
 ## [0.2.2] - 2026-12-28
 
 ### Fixed

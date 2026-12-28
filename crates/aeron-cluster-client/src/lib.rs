@@ -237,6 +237,36 @@ struct Connecting {
     publications: BTreeMap<Option<i32>, Publication>,
     /// Members the connect request was sent to.
     sent: Vec<Option<i32>>,
+    /// Redirects received since the request was last sent to all members.
+    redirects: usize,
+    /// When to send the request again, once every member has redirected.
+    resend_at: Option<Instant>,
+}
+
+/// Pause before asking again when no member was the leader, i.e. during an election.
+const RESEND_INTERVAL: Duration = Duration::from_millis(100);
+
+impl Connecting {
+    /// Asks every member again once all of those asked have answered with a redirect: none of
+    /// them was the leader, so no session was opened, but one may be the leader by now.
+    /// (Upstream asks again after each redirect.)
+    fn await_resend(&mut self) {
+        // A member that went away will not answer.
+        let publications = &self.publications;
+        self.sent
+            .retain(|m| publications.get(m).is_some_and(|p| p.is_connected()));
+        if self.redirects == 0 || self.redirects < self.sent.len() {
+            return;
+        }
+        let at = *self
+            .resend_at
+            .get_or_insert_with(|| Instant::now() + RESEND_INTERVAL);
+        if Instant::now() >= at {
+            self.sent.clear();
+            self.redirects = 0;
+            self.resend_at = None;
+        }
+    }
 }
 
 impl<'a> AeronCluster<'a> {
@@ -272,6 +302,8 @@ impl<'a> AeronCluster<'a> {
         let mut connecting = Connecting {
             publications: BTreeMap::new(),
             sent: Vec::new(),
+            redirects: 0,
+            resend_at: None,
         };
         if endpoints.is_empty() {
             connecting.publications.insert(
@@ -304,6 +336,7 @@ impl<'a> AeronCluster<'a> {
                     ctx.message_timeout
                 )));
             }
+            connecting.await_resend();
             // Send the connect request to every member whose publication is connected.
             for (member, publication) in &connecting.publications {
                 if !connecting.sent.contains(member)
@@ -340,6 +373,7 @@ impl<'a> AeronCluster<'a> {
                                         );
                                     }
                                 }
+                                connecting.redirects += 1;
                             }
                             EventCode::AuthenticationRejected => {
                                 return Err(ClusterClientError::AuthenticationRejected(e.detail))

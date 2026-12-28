@@ -384,3 +384,30 @@ fn follower_restarts_while_the_cluster_runs() {
 fn leader_restarts_while_the_cluster_runs() {
     restart_twice("leader", |leader| leader as usize);
 }
+
+/// A client that connects during an election is redirected by every member; it must ask again
+/// and reach the new leader within one connect call.
+#[test]
+fn client_connects_during_an_election() {
+    let _serial = serial();
+    let env = Env::new("connect-election");
+    let mut cluster = TestCluster::start(&env);
+    let aeron = env.aeron();
+    let old_leader = cluster.await_leader();
+    cluster.stop(old_leader as usize);
+    let ctx = AeronClusterContext {
+        ingress_channel: "aeron:udp?term-length=64k".into(),
+        ingress_endpoints: Some(cluster.ingress.clone()),
+        egress_channel: "aeron:udp?endpoint=localhost:0".into(),
+        message_timeout: Duration::from_secs(10),
+        ..Default::default()
+    };
+    let client = AeronCluster::connect(&aeron, ctx)
+        .unwrap_or_else(|e| panic!("connect failed: {e}\n{}", cluster.describe()));
+    assert_ne!(client.leader_member_id(), old_leader);
+    // Asking again must not leave a second session behind.
+    std::thread::sleep(Duration::from_millis(500));
+    let leader = cluster.await_leader() as usize;
+    let status = cluster.nodes[leader].as_ref().unwrap().status();
+    assert_eq!(status.sessions, 1, "{}", cluster.describe());
+}
