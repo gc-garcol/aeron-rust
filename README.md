@@ -79,9 +79,9 @@ A client sends commands to a 3-member cluster on this machine, which commits and
 commands per second and round-trip latency: mean, standard deviation, and p50 to p99.99999 and the maximum.
 
 ```sh
-cargo bench -p aeron-benches --bench cluster -- ping-pong                                  # one command at a time
-cargo bench -p aeron-benches --bench cluster -- throughput --window 256                    # 256 unanswered commands
-cargo bench -p aeron-benches --bench cluster -- rate --rate 100000 --commands 10000000     # fixed load
+cargo bench -p aeron-benches --bench cluster -- ping-pong
+cargo bench -p aeron-benches --bench cluster -- throughput --window 256
+cargo bench -p aeron-benches --bench cluster -- rate --rate 100000 --commands 10000000
 ```
 
 - `rate` measures from the time each command was due, so a stall counts for every command it delayed.
@@ -116,4 +116,4 @@ is the median run, with the range of all runs in brackets:
 
 ## License
 
-The crates declare `Apache-2.0`. A `LICENSE` file has not been added yet.
+Licensed under the [Apache License 2.0](LICENSE).
