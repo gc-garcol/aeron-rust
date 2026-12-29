@@ -73,33 +73,23 @@ scripts/gate.sh --interop   # also the interop suites; needs Java and downloads 
 scripts/release.sh X.Y.Z    # maintainers: version, changelog, gate, tag, push
 ```
 
-### Benchmark a cluster
+### Benchmarks
 
-A client sends commands to a 3-member cluster on this machine, which commits and echoes them. The benchmark reports
-commands per second and round-trip latency: mean, standard deviation, and p50 to p99.99999 and the maximum.
+Round-trip latency and throughput with 32-byte messages on a cloud host with 4 virtual CPUs, medians of 5 runs:
 
-```sh
-cargo bench -p aeron-benches --bench cluster -- ping-pong
-cargo bench -p aeron-benches --bench cluster -- throughput --window 256
-cargo bench -p aeron-benches --bench cluster -- rate --rate 100000 --commands 10000000
-```
+| | Messages per second | p50 | p99 |
+|---|--:|--:|--:|
+| IPC, ping-pong | 2,872,805 | 0.29 us | 0.40 us |
+| IPC, one way | 45,452,439 | | |
+| UDP on one host, ping-pong | 193,366 | 4.68 us | 12.9 us |
+| UDP on one host, one way | 6,223,994 | | |
+| 3-member cluster, 100,000 commands/s offered | 100,000 | 817 us | 1,420 us |
+| The same, low-latency settings | 100,000 | **111 us** | **321 us** |
+| 3-member cluster, up to 256 commands at once | 222,508 | 1,088 us | 2,067 us |
+| The same, low-latency settings | **515,195** | 454 us | 855 us |
 
-Results on an Apple M4 (10 cores, 16 GB, macOS 27.2.1, Rust 1.100.1) with 32-byte commands, on 2026-12-29. Each column
-is the median run, with the range of all runs in brackets:
-
-| | `throughput --window 256` | `rate --rate 100000` |
-|---|--:|--:|
-| Runs x commands | 5 x 100,000 | 3 x 10,000,000 |
-| Commands per second | **184,555** (173,235 to 192,021) | 100,000 (the offered load) |
-| Payload | 5.9 MB/s | 3.2 MB/s |
-| Mean latency | 1.39 ms (1.33 to 1.48) | 1.01 ms (0.91 to 1.22) |
-| Standard deviation | 0.17 ms (0.12 to 0.24) | 1.64 ms (0.84 to 2.72) |
-| p50 | 1.36 ms (1.32 to 1.42) | **0.86 ms** (0.85 to 0.88) |
-| p99 | 1.85 ms (1.68 to 2.22) | 2.87 ms (1.50 to 13.13) |
-| p99.9 | 3.22 ms (1.88 to 3.22) | 27.19 ms (18.85 to 41.30) |
-| p99.99 | 3.56 ms (1.95 to 3.56) | 35.84 ms (25.13 to 54.31) |
-| p99.99999 | too few commands | 38.33 ms (29.54 to 56.51) |
-| Maximum | 3.56 ms (2.00 to 3.56) | 38.34 ms (29.55 to 56.52) |
+[Benchmarks](docs/benchmarks.md) has the method, the limits, all results with their range, and how to run it on your host.
+There is no comparison with the C and Java implementations on this host yet.
 
 [`AGENTS.md`](AGENTS.md) describes the workflow and conventions.
 

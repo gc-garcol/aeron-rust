@@ -178,6 +178,13 @@ in its [README](https://github.com/gc-garcol/aeron-rust/tree/main/crates/aeron-c
 monitoring, `ClusterNode::monitor()` gives the same data: `status()` and `details()`. `ClusterBackup::monitor()` does so
 for a backup.
 
+## Lower latency
+
+By default the threads of a member sleep when they are idle, which adds most of the latency of a command. Set
+`ClusterNodeConfig::idle_sleep` and `archive_idle_sleep` to zero and the driver's idle strategy to `yield` when a member
+has three cores to itself. [Benchmarks](https://github.com/gc-garcol/aeron-rust/blob/main/docs/benchmarks.md) has the
+settings and what they change.
+
 ## Interoperability
 
 Rust and Java clients work with Rust and Java clusters (10,000 echo pairs in each direction are
