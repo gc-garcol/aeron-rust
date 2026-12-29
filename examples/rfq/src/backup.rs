@@ -1,12 +1,12 @@
-//! Backup, new nodes from a backup and a standby for the cluster of the RFQ example.
+//! Backups and the standby of the local RFQ cluster: directories, addresses and configuration.
 //!
 //! - `rfq_backup` copies the cluster's log and snapshots, and keeps following them.
 //! - `rfq_restore` builds a member from that copy: for a member that lost its disk, or for every
 //!   member of a new cluster.
-//! - `rfq_standby` ([`standby`]) also runs the RFQ service on the copy, and can take over.
+//! - `rfq_standby` ([`standby`](crate::standby)) also runs the RFQ service on the copy, and can
+//!   take over.
 //!
-//! The binaries work with the `rfq_node` members on this machine. A backup uses the ports
-//! `2024x`, the standby `2025x`.
+//! The backup uses the ports `2024x`, the standby `2025x`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,10 +14,8 @@ use std::time::Duration;
 use aeron_cluster::election::ElectionConfig;
 use aeron_cluster::node::{BackupStatus, ClusterBackupConfig};
 use aeron_cluster::ClusterMember;
-use rfq_example::local_cluster::CLUSTER_MEMBERS;
 
-pub mod console;
-pub mod standby;
+use crate::local_cluster::CLUSTER_MEMBERS;
 
 /// The standby as the only member of a cluster of its own.
 pub const STANDBY_MEMBERS: &str =

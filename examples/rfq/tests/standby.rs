@@ -14,12 +14,12 @@ use aeron_cluster::{ClusteredService, ToggleState};
 use aeron_cluster_client::{AeronCluster, AeronClusterContext, EgressListener};
 use aeron_driver::config::prop;
 use aeron_driver::{DriverConfig, MediaDriver, Properties};
-use backup_example::standby::Standby;
 use ports::free_port;
 use rfq_example::admin::{self, AdminCommand, CorrelationIds};
 use rfq_example::domain::RfqEngine;
 use rfq_example::protocol::Message;
 use rfq_example::service::RfqService;
+use rfq_example::standby::Standby;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 

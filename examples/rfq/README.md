@@ -80,6 +80,11 @@ Each member keeps its files in `target/rfq-example/member-<id>`. Delete that dir
 | `rfq_node <0-2>` | `202m0..202m4` for member `m` (ingress, consensus, log, catch-up, archive), TCP `202m9` (dashboard) | none |
 | `rfq_admin` | ephemeral egress port, embedded media driver | `--user <id>` (or `USER_ID`), `--endpoints <id=host:port,...>` |
 | `rfq_http` | TCP `20290`, ephemeral egress port, embedded media driver | `--endpoints <id=host:port,...>` |
+| `rfq_backup` | `20241`, `20243` | none |
+| `rfq_restore <0-2>` | none | none |
+| `rfq_standby` | `20250..20254` | none |
+
+The last three are for [backup and standby](#backup-and-standby).
 
 ## Use curl
 
@@ -120,6 +125,108 @@ curl localhost:20219/status     # 20229 and 20239 for members 1 and 2
 
 The client is an example: it listens on localhost only and has no login, so the caller says which user it is.
 
+## Backup and standby
+
+A backup copies the cluster and keeps following it. New members can be built from it, and a standby can take over.
+
+### Back up
+
+With the three members [running](#run-it), in another terminal:
+
+```sh
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_backup
+```
+
+```text
+backup: BackingUp source=0 (leader) term=0 log=512 snapshots=0
+```
+
+`log` is the position up to which the backup has the log. The backup is not a member: it does not vote and the cluster
+does not wait for it. Stop the member it copies from, and it goes on with another one. Type `exit` to stop it; it
+continues where it stopped when started again.
+
+Type `snapshot` in the leader's terminal, and the backup has the snapshot within 10 seconds (`snapshots=2`: one of the
+consensus module and one of the service).
+
+### Build a new node from the backup
+
+Cluster membership is fixed, as in Aeron 1.53. A new node either replaces a lost member, with its id and addresses, or
+belongs to a new cluster. A fourth member cannot join the running three.
+
+#### Replace a lost member
+
+Say member 1 lost its disk:
+
+```sh
+# stop member 1 (Ctrl-C), then
+rm -rf target/rfq-example/member-1
+# type exit in the rfq_backup terminal, then
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_restore -- 1
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_node -- 1
+```
+
+The member starts from the backup and gets what is newer from the leader. Restore while the other two members run and
+have a leader: the new member does not remember its votes, nor what it had acknowledged.
+
+#### Start a new cluster
+
+When all members are lost, restore each of them before starting any:
+
+```sh
+for m in 0 1 2; do
+  cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_restore -- $m
+done
+```
+
+Then start the three `rfq_node`. The cluster continues from the end of the backup. What was committed after that is lost.
+
+`rfq_restore` refuses while the backup is running, and when the member still has data. The backup itself is not changed.
+
+### Run a standby
+
+`rfq_backup` only stores the log. `rfq_standby` also applies it to an RFQ service, so the state is ready when the cluster
+is lost.
+
+This is not a port. Aeron's Cluster Standby is a commercial product; this is a small design of our own on top of
+`ClusterBackup`, in [`src/standby.rs`](src/standby.rs).
+
+With the three members running:
+
+```sh
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_standby
+```
+
+```text
+standby: BackingUp source=0 (follower) term=0 log=864 snapshots=0 | service at 864: 1 instruments, 1 rfqs
+```
+
+Type `rfqs` to list the RFQs it knows. To take over, stop all three members and type `promote`. The standby becomes the
+only member of a new cluster, with everything it had copied. Clients connect to it by its address:
+
+```sh
+cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_admin -- --user 500 --endpoints 0=localhost:20250
+```
+
+Before you rely on this design:
+
+- **You decide when to promote.** The standby does not take over by itself, because it cannot tell a lost cluster from a
+  lost network. If the old cluster still runs, there are two that no longer agree. `promote` refuses while the standby
+  still receives the log.
+- **The last commands may be missing.** The cluster does not wait for the standby.
+- **One member has no failover.** To go back to three, stop the standby and build three members from its directory with
+  `restore_member`.
+
+### In your own code
+
+- `aeron_cluster::node::ClusterBackup` runs a backup. `ClusterBackupConfig` says where the members are and how often to
+  look for new snapshots.
+- `aeron_cluster::node::restore_member(backup_dir, member_dir)` builds a member. Launch its `ClusterNode` with
+  `fresh = false`; the default, `true`, deletes the directory first.
+- `ClusterBackupConfig::events_listener` gets the copied log and snapshots as they arrive. The standby is such a
+  listener.
+
+[`src/backup.rs`](src/backup.rs), [`src/standby.rs`](src/standby.rs) and the binaries show them in use.
+
 ## Layout
 
 | Path | Contents |
@@ -133,7 +240,9 @@ The client is an example: it listens on localhost only and has no login, so the 
 | `src/admin.rs` | Command-line parsing and egress formatting for `rfq_admin` |
 | `src/http_client.rs` | The client for `curl`: HTTP requests to cluster commands and back |
 | `src/dashboard.rs`, `src/dashboard.html` | Cluster dashboard and member status over HTTP, with `std` only |
-| `src/bin/` | `rfq_node`, `rfq_admin`, `rfq_http` |
+| `src/backup.rs`, `src/standby.rs` | Backups of the cluster, and the standby that can take over |
+| `src/console.rs` | Commands typed into the terminal of `rfq_backup` and `rfq_standby` |
+| `src/bin/` | `rfq_node`, `rfq_admin`, `rfq_http`, `rfq_backup`, `rfq_restore`, `rfq_standby` |
 
 ## Tests
 
@@ -149,7 +258,8 @@ The tests cover:
   validation order, determinism and snapshot round-trip;
 - service tests on a fake cluster;
 - dashboard tests over HTTP;
-- end-to-end tests on a real 3-member cluster: happy path, expiry, snapshot plus full restart, and leader failover.
+- end-to-end tests on a real 3-member cluster: happy path, expiry, snapshot plus full restart, and leader failover;
+- a standby that follows a real cluster and takes over.
 
 `scripts/gate.sh` runs fmt, clippy and the tests for this example as well as the workspace.
 

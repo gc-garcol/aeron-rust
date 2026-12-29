@@ -2,14 +2,14 @@
 //!
 //! ```sh
 //! # with rfq_backup stopped, from the repository root:
-//! cargo run --manifest-path examples/backup/Cargo.toml --bin rfq_restore -- 1
+//! cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_restore -- 1
 //! ```
 //!
 //! For a member that lost its files, restore that one while the other two run, then start it. For
 //! a new cluster, restore all three before starting any.
 
 use aeron_cluster::node::restore_member;
-use backup_example::backup_dir;
+use rfq_example::backup::backup_dir;
 use rfq_example::local_cluster::{member_dir, parse_member_id};
 
 fn main() {

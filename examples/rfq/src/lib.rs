@@ -8,8 +8,13 @@
 //! - [`http_client`]: a client that takes the same commands over HTTP, for `curl`.
 //! - [`dashboard`]: read-only cluster dashboard and member status over HTTP.
 //! - [`local_cluster`]: addresses of the local example cluster.
+//! - [`backup`]: backups of the local cluster, and members built from them.
+//! - [`standby`]: a backup that also runs the service, and can take over.
+//! - [`console`]: commands typed into a terminal.
 
 pub mod admin;
+pub mod backup;
+pub mod console;
 pub mod dashboard;
 pub mod domain;
 pub mod http_client;
@@ -17,3 +22,4 @@ pub mod local_cluster;
 pub mod protocol;
 pub mod service;
 pub mod snapshot;
+pub mod standby;

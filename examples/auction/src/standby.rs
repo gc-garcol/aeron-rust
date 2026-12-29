@@ -2,7 +2,7 @@
 //! over as a cluster of its own when the cluster is lost.
 //!
 //! Aeron's own Cluster Standby is a commercial product and not part of the open source this
-//! project ports. This is the small design of `examples/backup`: it never votes and the cluster
+//! project ports. This is the small design of `examples/rfq`: it never votes and the cluster
 //! does not wait for it, so what was committed just before a disaster may be missing.
 
 use std::io;

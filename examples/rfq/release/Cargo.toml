@@ -28,9 +28,25 @@ path = "../src/bin/rfq_admin.rs"
 name = "rfq_http"
 path = "../src/bin/rfq_http.rs"
 
+[[bin]]
+name = "rfq_backup"
+path = "../src/bin/rfq_backup.rs"
+
+[[bin]]
+name = "rfq_restore"
+path = "../src/bin/rfq_restore.rs"
+
+[[bin]]
+name = "rfq_standby"
+path = "../src/bin/rfq_standby.rs"
+
 [[test]]
 name = "e2e_cluster"
 path = "../tests/e2e_cluster.rs"
+
+[[test]]
+name = "standby"
+path = "../tests/standby.rs"
 
 [dependencies]
 aeron-client = { git = "https://github.com/gc-garcol/aeron-rust", tag = "v0.3.0" }

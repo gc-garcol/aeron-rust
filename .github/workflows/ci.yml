@@ -55,19 +55,6 @@ jobs:
       - name: RFQ example on the release crates - test
         run: cargo test --manifest-path examples/rfq/release/Cargo.toml
 
-      # Backup example on the RFQ example and the crates of this checkout.
-      - name: Backup example - format
-        run: cargo fmt --manifest-path examples/backup/Cargo.toml --check
-
-      - name: Backup example - clippy
-        run: cargo clippy --manifest-path examples/backup/Cargo.toml --all-targets -- -D warnings
-
-      - name: Backup example - build
-        run: cargo build --manifest-path examples/backup/Cargo.toml
-
-      - name: Backup example - test
-        run: cargo test --manifest-path examples/backup/Cargo.toml
-
       # Auction example on the crates of this checkout.
       - name: Auction example - format
         run: cargo fmt --manifest-path examples/auction/Cargo.toml --check

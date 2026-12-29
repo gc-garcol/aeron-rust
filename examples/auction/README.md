@@ -118,7 +118,7 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:20493 AUCTION_DIR=../../target/auct
 
 `auction_backup` copies the log and the snapshots. `auction_standby` also applies them, so it can take over. Neither
 votes, and the cluster does not wait for them: what was committed just before a disaster may be missing. The standby is a
-design of this project, not a port; see the [backup example](../backup), which also explains the limits.
+design of this project, not a port; see the [RFQ example](../rfq#run-a-standby), which also explains the limits.
 
 ### Take over with the standby
 

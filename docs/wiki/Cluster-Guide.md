@@ -152,10 +152,9 @@ membership is fixed, as in Aeron 1.53, so this is for two cases:
 | One member lost its files | Restore it with its old id and addresses, while the others run and have a leader |
 | All members are lost, or you want a copy of the cluster | Restore every member before starting any. Commands committed after the end of the backup are lost |
 
-The [backup example](https://github.com/gc-garcol/aeron-rust/tree/main/examples/backup) does all this for the
-[[RFQ Example]]. It also has a standby, which applies the copied log to a service and can take over. That is a design of
-this project: Aeron's own Cluster Standby is a commercial product and is not ported. The [[Auction Example]] has both
-too.
+The [[RFQ Example]] does all this. It also has a standby, which applies the copied log to a service and can take over.
+That is a design of this project: Aeron's own Cluster Standby is a commercial product and is not ported. The
+[[Auction Example]] has both too.
 
 ## 5. Watch the cluster
 

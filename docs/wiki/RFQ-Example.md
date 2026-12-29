@@ -246,5 +246,6 @@ The client is an example: it listens on localhost only and has no login, so the 
 
 ## Backup and standby
 
-The [backup example](https://github.com/gc-garcol/aeron-rust/tree/main/examples/backup) backs up this cluster, builds
-new members from the backup, and runs a standby that can take over. See also the [[Cluster Guide]].
+`rfq_backup` backs up this cluster, `rfq_restore` builds new members from the backup, and `rfq_standby` can take over when
+the cluster is lost. The [README](https://github.com/gc-garcol/aeron-rust/tree/main/examples/rfq#backup-and-standby)
+shows how. See also the [[Cluster Guide]].

@@ -86,6 +86,8 @@ examples/rfq/
   src/admin.rs        # REPL command parser, correlation ids, egress formatting
   src/bin/rfq_node.rs
   src/bin/rfq_admin.rs
+  src/backup.rs, standby.rs, console.rs             # added later, not part of this spec: backup and standby
+  src/bin/rfq_backup.rs, rfq_restore.rs, rfq_standby.rs
   tests/              # see Testing Strategy
 ```
 

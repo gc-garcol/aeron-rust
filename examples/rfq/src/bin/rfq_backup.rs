@@ -2,7 +2,7 @@
 //!
 //! ```sh
 //! # with the three rfq_node members running, from the repository root:
-//! cargo run --manifest-path examples/backup/Cargo.toml --bin rfq_backup
+//! cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_backup
 //! ```
 //!
 //! It continues where it stopped when started again, and goes on with another member when the one
@@ -11,8 +11,8 @@
 use std::time::{Duration, Instant};
 
 use aeron_cluster::node::ClusterBackup;
-use backup_example::console::Console;
-use backup_example::{backup_config, describe};
+use rfq_example::backup::{backup_config, describe};
+use rfq_example::console::Console;
 
 fn main() {
     let mut backup = ClusterBackup::launch(backup_config());

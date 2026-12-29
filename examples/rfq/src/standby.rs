@@ -20,8 +20,9 @@ use aeron_cluster::service::ClusteredServiceContainer;
 use aeron_cluster::snapshot::decode_service_snapshot;
 use aeron_cluster::{ClientSession, Cluster, ClusteredService};
 use aeron_sbe::cluster::CloseReason;
-use rfq_example::domain::RfqEngine;
-use rfq_example::service::RfqService;
+
+use crate::domain::RfqEngine;
+use crate::service::RfqService;
 
 /// The member id the service sees, and the standby's once it took over.
 const MEMBER_ID: i32 = 0;

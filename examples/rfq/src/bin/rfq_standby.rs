@@ -2,7 +2,7 @@
 //!
 //! ```sh
 //! # with the three rfq_node members running, from the repository root:
-//! cargo run --manifest-path examples/backup/Cargo.toml --bin rfq_standby
+//! cargo run --manifest-path examples/rfq/Cargo.toml --bin rfq_standby
 //! ```
 //!
 //! It shows the RFQs of the cluster as they change. When the cluster is lost, type `promote`: the
@@ -17,13 +17,13 @@ use std::time::{Duration, Instant};
 
 use aeron_cluster::node::{ClusterNode, ClusterNodeConfig};
 use aeron_cluster::ClusteredService;
-use backup_example::console::Console;
-use backup_example::standby::Standby;
-use backup_example::{
+use rfq_example::backup::{
     describe, election_config, standby_config, standby_dir, STANDBY_INGRESS_ENDPOINTS,
     STANDBY_MEMBERS,
 };
+use rfq_example::console::Console;
 use rfq_example::service::RfqService;
+use rfq_example::standby::Standby;
 
 const TICK: Duration = Duration::from_millis(100);
 const STATUS_INTERVAL: Duration = Duration::from_secs(2);

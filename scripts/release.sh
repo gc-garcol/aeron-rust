@@ -64,7 +64,7 @@ fi
 # 4. Gate, commit, tag, push.
 # (The gate's build writes the new version to the examples' Cargo.lock.)
 scripts/gate.sh
-git add -A Cargo.toml Cargo.lock examples/rfq/Cargo.lock examples/backup/Cargo.lock examples/auction/Cargo.lock README.md CHANGELOG.md docs/wiki
+git add -A Cargo.toml Cargo.lock examples/rfq/Cargo.lock examples/auction/Cargo.lock README.md CHANGELOG.md docs/wiki
 if ! git diff --cached --quiet; then
     git commit -q -m "Release $tag"
 fi
