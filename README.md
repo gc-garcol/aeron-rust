@@ -61,6 +61,7 @@ The wiki is generated from [`docs/wiki`](docs/wiki).
 | [`examples/rfq`](examples/rfq), [`examples/auction`](examples/auction) | Complete replicated servers, each with a backup and a standby |
 | [`examples/archive-multi-host`](examples/archive-multi-host) | Record a stream on one host, replay it on another |
 | [`examples/archive-replication`](examples/archive-replication) | Replicate a recording to a backup, and switch a client over to it |
+| [`examples/archive-purge`](examples/archive-purge) | Delete the start (purge) or the end (truncate) of a recording |
 | `benches/` | Transport and cluster benchmarks |
 | `interop/` | Interop suites and fixtures against upstream Aeron |
 | `specs/` | Requirements, design and task lists |

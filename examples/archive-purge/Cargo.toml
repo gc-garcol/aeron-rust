@@ -1,0 +1,20 @@
+[package]
+name = "archive-purge-example"
+description = "Keep an Aeron Archive recording small by purging its start, and cut its end by truncation."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+# Standalone project on the crates of this checkout, like the other examples.
+[workspace]
+
+[dependencies]
+aeron-archive = { path = "../../crates/aeron-archive" }
+aeron-archive-client = { path = "../../crates/aeron-archive-client" }
+aeron-client = { path = "../../crates/aeron-client" }
+aeron-driver = { path = "../../crates/aeron-driver" }
+
+[lints.rust]
+unsafe_code = "forbid"
