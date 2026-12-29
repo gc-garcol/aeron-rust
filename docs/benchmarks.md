@@ -16,7 +16,8 @@ a part.
 
 ## Method
 
-- **Processes.** The client, the process that answers, each media driver and each cluster member are separate processes.
+- **Processes.** The client, its media driver, the process that answers and each cluster member are separate processes. A
+  member runs its own driver and archive.
 - **One client loop** measures all of them, so the layers can be compared.
 - **Latency** is the round trip. `ping-pong` sends the next message after the echo of the last one. `rate-N` sends `N`
   messages per second whether or not echoes return, and measures from the time each message was due, so a stall counts
