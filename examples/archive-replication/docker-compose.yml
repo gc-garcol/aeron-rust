@@ -1,0 +1,35 @@
+# docker compose up --build      three hosts: the archive, its backup, and the client
+name: archive-replication
+
+x-host: &host
+  image: aeron-archive-replication-example
+  build:
+    context: ../..
+    dockerfile: examples/archive-replication/Dockerfile
+  init: true
+  stop_grace_period: 1s
+
+services:
+  archive-host:
+    <<: *host
+    command: [archive_host]
+    environment:
+      ARCHIVEHOST: archive-host
+      CONTROLPORT: 17000
+  archive-backup:
+    <<: *host
+    command: [archive_backup]
+    environment:
+      ARCHIVEHOST: archive-host
+      CONTROLPORT: 17000
+      THISHOST: archive-backup
+      BACKUPCONTROLPORT: 17000
+  archive-client:
+    <<: *host
+    command: [archive_client]
+    environment:
+      ARCHIVEHOST: archive-host
+      CONTROLPORT: 17000
+      BACKUPHOST: archive-backup
+      BACKUPCONTROLPORT: 17000
+      THISHOST: archive-client

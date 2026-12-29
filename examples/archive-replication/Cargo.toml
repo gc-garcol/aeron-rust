@@ -1,0 +1,18 @@
+[package]
+name = "archive-replication-example"
+description = "Replicate a recording to a backup archive, and switch a client over to it."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+# Standalone project on the crates of this checkout, like the example it builds on.
+[workspace]
+
+[dependencies]
+aeron-archive-client = { path = "../../crates/aeron-archive-client" }
+archive-multi-host-example = { path = "../archive-multi-host" }
+
+[lints.rust]
+unsafe_code = "forbid"

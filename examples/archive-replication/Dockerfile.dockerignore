@@ -1,0 +1,7 @@
+*
+!Cargo.toml
+!rust-toolchain.toml
+!crates
+!examples/archive-multi-host
+!examples/archive-replication
+examples/*/target
