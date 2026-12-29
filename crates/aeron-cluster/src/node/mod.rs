@@ -82,6 +82,13 @@ pub struct ClusterNodeConfig {
     pub consensus_channel: String,
     pub replication_channel: String,
     pub authenticator_supplier: Option<AuthenticatorSupplier>,
+    /// Sleep of the member's thread when it finds no work. Zero yields instead: lower latency, for
+    /// a core that is always busy.
+    pub idle_sleep: Duration,
+    /// The same for the thread of the member's archive.
+    pub archive_idle_sleep: Duration,
+    /// Properties of the member's media driver, set over the ones a member uses by default.
+    pub driver_properties: Vec<(String, String)>,
 }
 
 impl std::fmt::Debug for ClusterNodeConfig {
@@ -116,6 +123,9 @@ impl ClusterNodeConfig {
             consensus_channel: "aeron:udp?term-length=64k".into(),
             replication_channel: "aeron:udp?endpoint=localhost:0".into(),
             authenticator_supplier: None,
+            idle_sleep: Duration::from_micros(200),
+            archive_idle_sleep: Duration::from_micros(100),
+            driver_properties: Vec::new(),
         }
     }
 }
@@ -303,7 +313,7 @@ fn poll_bytes(subscription: &Subscription, limit: usize) -> Vec<Vec<u8>> {
     got
 }
 
-fn launch_driver(aeron_dir: &Path) -> Result<MediaDriver, String> {
+fn launch_driver(aeron_dir: &Path, properties: &[(String, String)]) -> Result<MediaDriver, String> {
     let mut props = Properties::new();
     props
         .set(prop::AERON_DIR, aeron_dir.to_str().ok_or("aeron dir")?)
@@ -325,6 +335,9 @@ fn launch_driver(aeron_dir: &Path) -> Result<MediaDriver, String> {
         )
         .set(prop::CONDUCTOR_BUFFER_LENGTH, "1049344")
         .set(prop::COUNTERS_VALUES_BUFFER_LENGTH, "1m");
+    for (key, value) in properties {
+        props.set(key, value);
+    }
     let config = DriverConfig::from_properties(&props).map_err(|e| e.to_string())?;
     MediaDriver::launch(config).map_err(|e| e.to_string())
 }
@@ -336,9 +349,11 @@ fn launch_archive(
     control_channel: Option<String>,
     replication_channel: &str,
     archive_id: Option<i64>,
+    idle_sleep: Duration,
 ) -> Result<Archive, String> {
     let mut ctx = archive_context(archive_dir, aeron_dir, control_channel, replication_channel);
     ctx.archive_id = archive_id;
+    ctx.idle_sleep = idle_sleep;
     Archive::launch(ctx).map_err(|e| e.to_string())
 }
 
@@ -394,7 +409,7 @@ fn run(config: &ClusterNodeConfig, shared: &Shared) -> Result<(), String> {
         .cloned()
         .ok_or("member not in cluster members")?;
 
-    let mut driver = launch_driver(&aeron_dir)?;
+    let mut driver = launch_driver(&aeron_dir, &config.driver_properties)?;
     let mut archive = launch_archive(
         &archive_dir,
         &aeron_dir,
@@ -404,6 +419,7 @@ fn run(config: &ClusterNodeConfig, shared: &Shared) -> Result<(), String> {
         )),
         &config.replication_channel,
         Some(config.member_id as i64),
+        config.archive_idle_sleep,
     )?;
 
     let result = (|| -> Result<(), String> {
@@ -602,7 +618,11 @@ fn run(config: &ClusterNodeConfig, shared: &Shared) -> Result<(), String> {
                 details.update(&core, now / 1_000_000, max_cycle_ns);
             }
             if work == 0 {
-                thread::sleep(Duration::from_micros(200));
+                if config.idle_sleep.is_zero() {
+                    thread::yield_now();
+                } else {
+                    thread::sleep(config.idle_sleep);
+                }
             }
         }
         for c in services.iter_mut() {

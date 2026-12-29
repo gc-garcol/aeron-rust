@@ -9,9 +9,8 @@
 //! --payload BYTES    command length (default 32)
 //! ```
 
-use aeron_benches::cluster::{
-    BenchCluster, Load, Report, Run, MAX_PAYLOAD_LENGTH, MIN_PAYLOAD_LENGTH, PERCENTILES,
-};
+use aeron_benches::cluster::{BenchCluster, MAX_PAYLOAD_LENGTH};
+use aeron_benches::drive::{Load, Report, Run, MIN_PAYLOAD_LENGTH, PERCENTILES};
 use aeron_benches::{host_name, write_result};
 
 const USAGE: &str = "usage: [ping-pong | throughput [--window N] | rate --rate N] \

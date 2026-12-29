@@ -85,7 +85,7 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("aeron-cluster-egress-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let mut driver = super::super::launch_driver(&base).unwrap();
+        let mut driver = super::super::launch_driver(&base, &[]).unwrap();
         let aeron = Aeron::connect(Context::new(&base)).unwrap();
         let subscription = aeron
             .add_subscription("aeron:udp?endpoint=localhost:0", 102)

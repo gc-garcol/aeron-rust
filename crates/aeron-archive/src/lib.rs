@@ -15,7 +15,7 @@ pub mod replay;
 pub mod replication;
 pub mod segment;
 
-use aeron_agrona::{AgentRunner, SleepingIdleStrategy};
+use aeron_agrona::{AgentRunner, IdleStrategy, SleepingIdleStrategy, YieldingIdleStrategy};
 
 pub use catalog::{Catalog, CatalogError, RecordingDescriptorEntry};
 pub use conductor::{ArchiveConductor, ArchiveError};
@@ -31,13 +31,14 @@ pub struct Archive {
 impl Archive {
     /// Starts an archive for `ctx` on a dedicated thread.
     pub fn launch(ctx: ArchiveContext) -> Result<Self, ArchiveError> {
+        let idle: Box<dyn IdleStrategy> = if ctx.idle_sleep.is_zero() {
+            Box::new(YieldingIdleStrategy)
+        } else {
+            Box::new(SleepingIdleStrategy::new(ctx.idle_sleep))
+        };
         let conductor = ArchiveConductor::new(ctx)?;
         let archive_id = conductor.archive_id();
-        let runner = AgentRunner::start(
-            conductor,
-            SleepingIdleStrategy::new(std::time::Duration::from_micros(100)),
-            Box::new(|e| eprintln!("archive: {e}")),
-        )?;
+        let runner = AgentRunner::start(conductor, idle, Box::new(|e| eprintln!("archive: {e}")))?;
         Ok(Self { archive_id, runner })
     }
 

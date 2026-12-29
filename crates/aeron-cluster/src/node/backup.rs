@@ -413,9 +413,16 @@ fn run(
     let cluster_dir = config.base_dir.join("cluster");
     std::fs::create_dir_all(&cluster_dir).map_err(|e| e.to_string())?;
     let listener = config.events_listener.take().map(|create| create());
-    let mut driver = launch_driver(&aeron_dir)?;
+    let mut driver = launch_driver(&aeron_dir, &[])?;
     let replication_channel = format!("aeron:udp?endpoint={host}:0");
-    let mut archive = launch_archive(&archive_dir, &aeron_dir, None, &replication_channel, None)?;
+    let mut archive = launch_archive(
+        &archive_dir,
+        &aeron_dir,
+        None,
+        &replication_channel,
+        None,
+        Duration::from_micros(100),
+    )?;
 
     let result = (|| -> Result<(), String> {
         let mut ctx = Context::new(&aeron_dir);

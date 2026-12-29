@@ -34,3 +34,9 @@ harness = false
 [[bench]]
 name = "cluster"
 harness = false
+
+[[bench]]
+name = "suite"
+harness = false
+# `cargo test` runs a short version, to check that every process starts and answers.
+test = true

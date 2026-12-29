@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Default segment file length (`SEGMENT_FILE_LENGTH_DEFAULT`).
 pub const SEGMENT_FILE_LENGTH_DEFAULT: usize = 128 * 1024 * 1024;
@@ -107,6 +108,9 @@ pub struct ArchiveContext {
     /// Archive id; defaults to the archive's client id.
     pub archive_id: Option<i64>,
     pub authenticator_supplier: AuthenticatorSupplier,
+    /// Sleep of the archive thread when it finds no work. Zero yields instead: lower latency, for a
+    /// core that is always busy.
+    pub idle_sleep: Duration,
 }
 
 impl std::fmt::Debug for ArchiveContext {
@@ -148,6 +152,7 @@ impl ArchiveContext {
             replay_linger_timeout_ns: 5_000_000_000,
             archive_id: None,
             authenticator_supplier: Arc::new(|| Box::new(NullAuthenticator)),
+            idle_sleep: Duration::from_micros(100),
         }
     }
 }
