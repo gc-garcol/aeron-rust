@@ -16,6 +16,8 @@ workspace shares one version and is released together under the tag `v<version>`
 - **Cluster dashboard**: shows backups and standbys: state, source, bytes behind the cluster, snapshots and errors. Serve
   a `BackupDashboard` next to each and name them in `DashboardConfig::backups`, a new field.
 - **Cluster**: `ClusterBackup::monitor`, and the times of start, last update and errors in `BackupStatus`.
+- **Archive examples**, after the Aeron documentation: `archive-multi-host` records a stream on one host and replays it on
+  another.
 - **Cluster**: `ClusterNodeConfig::idle_sleep`, `archive_idle_sleep` and `driver_properties`, and
   `ArchiveContext::idle_sleep`. Zero yields instead of sleeping, for lower latency on a core that is always busy. The
   defaults are unchanged.

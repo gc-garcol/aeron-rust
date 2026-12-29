@@ -3,6 +3,7 @@
 .claude/settings.local.json
 /examples/rfq/target
 /examples/rfq/release/target
+/examples/archive-*/target
 /specs
 !/specs/aeron-rust-port
 !/specs/rfq-example

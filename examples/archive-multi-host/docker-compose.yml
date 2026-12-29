@@ -1,0 +1,25 @@
+# docker compose up --build      two hosts: the archive, and the client that replays from it
+name: archive-multi-host
+
+x-host: &host
+  image: aeron-archive-multi-host-example
+  build:
+    context: ../..
+    dockerfile: examples/archive-multi-host/Dockerfile
+  init: true
+  stop_grace_period: 1s
+
+services:
+  archive-host:
+    <<: *host
+    command: [archive_host]
+    environment:
+      ARCHIVEHOST: archive-host
+      CONTROLPORT: 17000
+  archive-client:
+    <<: *host
+    command: [archive_client]
+    environment:
+      ARCHIVEHOST: archive-host
+      CONTROLPORT: 17000
+      THISHOST: archive-client

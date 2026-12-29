@@ -59,6 +59,7 @@ The wiki is generated from [`docs/wiki`](docs/wiki).
 | `crates/aeron-cluster`, `aeron-cluster-client` | Consensus module, cluster node, service container, cluster client |
 | `crates/aeron-cluster-dashboard` | Web dashboard for cluster members, backups and standbys |
 | [`examples/rfq`](examples/rfq), [`examples/auction`](examples/auction) | Complete replicated servers, each with a backup and a standby |
+| [`examples/archive-multi-host`](examples/archive-multi-host) | Record a stream on one host, replay it on another |
 | `benches/` | Transport and cluster benchmarks |
 | `interop/` | Interop suites and fixtures against upstream Aeron |
 | `specs/` | Requirements, design and task lists |

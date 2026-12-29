@@ -36,6 +36,14 @@ step cargo clippy --manifest-path "$AUCTION" --all-targets -- -D warnings
 step cargo build --manifest-path "$AUCTION"
 step cargo test --manifest-path "$AUCTION"
 
+# Archive examples: the same steps, on the crates of this checkout.
+for ARCHIVE in examples/archive-*/Cargo.toml; do
+    step cargo fmt --manifest-path "$ARCHIVE" --check
+    step cargo clippy --manifest-path "$ARCHIVE" --all-targets -- -D warnings
+    step cargo build --manifest-path "$ARCHIVE"
+    step cargo test --manifest-path "$ARCHIVE"
+done
+
 if [[ "${1:-}" == "--interop" ]]; then
     step cargo test -p aeron-interop -- --ignored --test-threads=1
 fi
