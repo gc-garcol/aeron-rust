@@ -59,6 +59,7 @@ The wiki is generated from [`docs/wiki`](docs/wiki).
 | `crates/aeron-cluster`, `aeron-cluster-client` | Consensus module, cluster node, service container, cluster client |
 | `crates/aeron-cluster-dashboard` | Web dashboard for cluster members, backups and standbys |
 | [`examples/rfq`](examples/rfq), [`examples/auction`](examples/auction) | Complete replicated servers, each with a backup and a standby |
+| [`examples/mdc`](examples/mdc) | One publisher and any number of subscribers with Multi-Destination-Cast |
 | [`examples/archive-multi-host`](examples/archive-multi-host) | Record a stream on one host, replay it on another |
 | [`examples/archive-replication`](examples/archive-replication) | Replicate a recording to a backup, and switch a client over to it |
 | [`examples/archive-purge`](examples/archive-purge) | Delete the start (purge) or the end (truncate) of a recording |

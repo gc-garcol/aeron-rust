@@ -1,0 +1,37 @@
+# docker compose up --build      three hosts: a publisher and two subscribers
+name: mdc
+
+x-host: &host
+  image: aeron-mdc-example
+  build:
+    context: ../..
+    dockerfile: examples/mdc/Dockerfile
+  init: true
+  stop_grace_period: 1s
+
+services:
+  mdc-publisher:
+    <<: *host
+    command: [publisher]
+    environment:
+      MDCHOST: mdc-publisher
+      CONTROLPORT: 13000
+      # For example "min,g:/2". Empty is the default of Aeron, max.
+      FC: ${FC:-}
+  mdc-subscriber-1:
+    <<: *host
+    command: [subscriber, "1"]
+    environment:
+      MDCHOST: mdc-publisher
+      CONTROLPORT: 13000
+      THISHOST: mdc-subscriber-1
+    # Its address must resolve.
+    depends_on: [mdc-publisher]
+  mdc-subscriber-2:
+    <<: *host
+    command: [subscriber, "2"]
+    environment:
+      MDCHOST: mdc-publisher
+      CONTROLPORT: 13000
+      THISHOST: mdc-subscriber-2
+    depends_on: [mdc-publisher]

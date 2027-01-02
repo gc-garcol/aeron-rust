@@ -16,6 +16,8 @@ workspace shares one version and is released together under the tag `v<version>`
 - **Cluster dashboard**: shows backups and standbys: state, source, bytes behind the cluster, snapshots and errors. Serve
   a `BackupDashboard` next to each and name them in `DashboardConfig::backups`, a new field.
 - **Cluster**: `ClusterBackup::monitor`, and the times of start, last update and errors in `BackupStatus`.
+- **MDC example**, after the Aeron documentation: one publisher and any number of subscribers over UDP unicast, with dynamic
+  or manual destinations and flow control for the slowest, the fastest or a group.
 - **Archive examples**, after the Aeron documentation: `archive-multi-host` records a stream on one host and replays it on
   another; `archive-replication` adds a backup that a client goes on from;
   `archive-purge` keeps a recording small by purging its start, and cuts its end by truncation.

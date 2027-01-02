@@ -4,6 +4,7 @@
 /examples/rfq/target
 /examples/rfq/release/target
 /examples/archive-*/target
+/examples/mdc/target
 /specs
 !/specs/aeron-rust-port
 !/specs/rfq-example

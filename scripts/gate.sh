@@ -36,12 +36,12 @@ step cargo clippy --manifest-path "$AUCTION" --all-targets -- -D warnings
 step cargo build --manifest-path "$AUCTION"
 step cargo test --manifest-path "$AUCTION"
 
-# Archive examples: the same steps, on the crates of this checkout.
-for ARCHIVE in examples/archive-*/Cargo.toml; do
-    step cargo fmt --manifest-path "$ARCHIVE" --check
-    step cargo clippy --manifest-path "$ARCHIVE" --all-targets -- -D warnings
-    step cargo build --manifest-path "$ARCHIVE"
-    step cargo test --manifest-path "$ARCHIVE"
+# Archive and MDC examples: the same steps, on the crates of this checkout.
+for EXAMPLE in examples/archive-*/Cargo.toml examples/mdc/Cargo.toml; do
+    step cargo fmt --manifest-path "$EXAMPLE" --check
+    step cargo clippy --manifest-path "$EXAMPLE" --all-targets -- -D warnings
+    step cargo build --manifest-path "$EXAMPLE"
+    step cargo test --manifest-path "$EXAMPLE"
 done
 
 if [[ "${1:-}" == "--interop" ]]; then

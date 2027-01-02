@@ -68,10 +68,10 @@ jobs:
       - name: Auction example - test
         run: cargo test --manifest-path examples/auction/Cargo.toml
 
-      # Archive examples on the crates of this checkout.
-      - name: Archive examples - format, clippy, build, test
+      # Archive and MDC examples on the crates of this checkout.
+      - name: Archive and MDC examples - format, clippy, build, test
         run: |
-          for m in examples/archive-*/Cargo.toml; do
+          for m in examples/archive-*/Cargo.toml examples/mdc/Cargo.toml; do
             cargo fmt --manifest-path "$m" --check
             cargo clippy --manifest-path "$m" --all-targets -- -D warnings
             cargo build --manifest-path "$m"
